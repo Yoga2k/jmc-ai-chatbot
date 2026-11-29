@@ -1,0 +1,634 @@
+"""SQLite structured database for exact JMC lookups, unanswered query logging, and feedback analytics."""
+
+from __future__ import annotations
+
+import csv
+import re
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import config
+
+
+def _connect(db_path: Path | None = None) -> sqlite3.Connection:
+    path = db_path or config.SQLITE_DB_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path))
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db(db_path: Path | None = None) -> None:
+    """Create structured knowledge tables and analytics tables if they do not exist."""
+    with _connect(db_path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS programmes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                programme_name TEXT NOT NULL,
+                level TEXT NOT NULL,
+                stream TEXT NOT NULL,
+                shift TEXT NOT NULL,
+                gender TEXT NOT NULL,
+                department TEXT NOT NULL,
+                notes TEXT DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS fees (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                course_name TEXT NOT NULL,
+                level TEXT NOT NULL,
+                stream TEXT NOT NULL,
+                fee_2025_26 TEXT DEFAULT '',
+                fee_2026_27 TEXT DEFAULT '',
+                notes TEXT DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS scholarships (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scholarship_name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                eligible_stream TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                details TEXT DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS contacts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                office_or_unit TEXT NOT NULL,
+                phone TEXT DEFAULT '',
+                email TEXT DEFAULT '',
+                location_or_url TEXT DEFAULT '',
+                notes TEXT DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS academic_calendar (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                iso_date TEXT NOT NULL,
+                month_label TEXT NOT NULL,
+                day_of_week TEXT NOT NULL,
+                status TEXT NOT NULL,
+                working_day TEXT DEFAULT '',
+                particulars TEXT DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS syllabus_subjects (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                programme TEXT NOT NULL,
+                semester TEXT DEFAULT '',
+                course_code TEXT NOT NULL,
+                course_title TEXT NOT NULL,
+                source_pdf TEXT DEFAULT '',
+                page TEXT DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS bus_routes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                route_no TEXT NOT NULL,
+                route_name TEXT NOT NULL,
+                major_stops TEXT DEFAULT '',
+                departure_time TEXT DEFAULT '',
+                shift_covered TEXT DEFAULT '',
+                notes TEXT DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS query_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                user_query TEXT NOT NULL,
+                rewritten_query TEXT DEFAULT '',
+                tools_used TEXT DEFAULT '',
+                answered INTEGER NOT NULL DEFAULT 1,
+                sources_count INTEGER NOT NULL DEFAULT 0,
+                latency_ms INTEGER NOT NULL DEFAULT 0,
+                response_preview TEXT DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                query_log_id INTEGER,
+                user_query TEXT NOT NULL,
+                rating TEXT NOT NULL CHECK(rating IN ('up', 'down')),
+                comment TEXT DEFAULT '',
+                FOREIGN KEY(query_log_id) REFERENCES query_logs(id)
+            );
+
+            CREATE TABLE IF NOT EXISTS auto_learned (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                user_query TEXT NOT NULL,
+                rewritten_query TEXT DEFAULT '',
+                saved_file TEXT NOT NULL,
+                source_urls TEXT DEFAULT '',
+                summary_preview TEXT DEFAULT ''
+            );
+            """
+        )
+
+
+def _load_csv_into_table(
+    conn: sqlite3.Connection,
+    csv_path: Path,
+    table: str,
+    columns: list[str],
+) -> int:
+    if not csv_path.exists():
+        return 0
+
+    conn.execute(f"DELETE FROM {table}")
+    placeholders = ", ".join("?" for _ in columns)
+    col_sql = ", ".join(columns)
+    inserted = 0
+
+    with csv_path.open("r", encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            values = [(row.get(col) or "").strip() for col in columns]
+            if not any(values):
+                continue
+            conn.execute(
+                f"INSERT INTO {table} ({col_sql}) VALUES ({placeholders})",
+                values,
+            )
+            inserted += 1
+    return inserted
+
+
+def sync_structured_csvs(
+    structured_dir: Path | None = None,
+    db_path: Path | None = None,
+) -> dict[str, int]:
+    """Load all structured CSV files from data/structured/ into SQLite."""
+    init_db(db_path)
+    src = structured_dir or config.STRUCTURED_DIR
+    counts: dict[str, int] = {}
+
+    table_specs: list[tuple[str, str, list[str]]] = [
+        (
+            "programmes",
+            "programmes.csv",
+            ["programme_name", "level", "stream", "shift", "gender", "department", "notes"],
+        ),
+        (
+            "fees",
+            "fees.csv",
+            ["course_name", "level", "stream", "fee_2025_26", "fee_2026_27", "notes"],
+        ),
+        (
+            "scholarships",
+            "scholarships.csv",
+            ["scholarship_name", "category", "eligible_stream", "provider", "details"],
+        ),
+        (
+            "contacts",
+            "contacts.csv",
+            ["office_or_unit", "phone", "email", "location_or_url", "notes"],
+        ),
+        (
+            "academic_calendar",
+            "academic_calendar.csv",
+            ["iso_date", "month_label", "day_of_week", "status", "working_day", "particulars"],
+        ),
+        (
+            "syllabus_subjects",
+            "syllabus_subjects.csv",
+            ["programme", "semester", "course_code", "course_title", "source_pdf", "page"],
+        ),
+        (
+            "bus_routes",
+            "bus_routes.csv",
+            ["route_no", "route_name", "major_stops", "departure_time", "shift_covered", "notes"],
+        ),
+    ]
+
+    with _connect(db_path) as conn:
+        for table, filename, cols in table_specs:
+            counts[table] = _load_csv_into_table(conn, src / filename, table, cols)
+
+    return counts
+
+
+# ---------------------------------------------------------------------------
+# Exact Structured Query Functions (exposed as Agentic Tools for Gemini)
+# ---------------------------------------------------------------------------
+
+def query_programmes(
+    level: str | None = None,
+    stream: str | None = None,
+    shift: str | None = None,
+    gender: str | None = None,
+    department: str | None = None,
+    keyword: str | None = None,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Filter JMC academic programmes by level (UG/PG/Ph.D.), stream, shift, gender, department, or keyword."""
+    init_db(db_path)
+    clauses: list[str] = []
+    params: list[str] = []
+
+    if level:
+        clauses.append("LOWER(level) LIKE ?")
+        params.append(f"%{level.strip().lower()}%")
+    if stream:
+        s = stream.strip().lower()
+        if s in ("sf", "self financing", "self-finance", "self finance"):
+            s = "self-financing"
+        elif s in ("aided", "govt aided", "government aided"):
+            s = "aided"
+        clauses.append("LOWER(stream) LIKE ?")
+        params.append(f"%{s}%")
+    if shift:
+        sh = shift.strip().lower().replace("shift 1", "shift-i").replace("shift 2", "shift-ii")
+        sh = sh.replace("shift1", "shift-i").replace("shift2", "shift-ii")
+        clauses.append("LOWER(shift) LIKE ?")
+        params.append(f"%{sh}%")
+    if gender:
+        g = gender.strip().lower()
+        if g in ("male", "boys", "boy", "men"):
+            clauses.append("(LOWER(gender) LIKE '%men%' AND LOWER(gender) NOT LIKE '%women%') OR LOWER(gender) LIKE '%both%'")
+        elif g in ("female", "girls", "girl", "women"):
+            clauses.append("(LOWER(gender) LIKE '%women%' OR LOWER(gender) LIKE '%both%')")
+        else:
+            clauses.append("LOWER(gender) LIKE ?")
+            params.append(f"%{g}%")
+    if department:
+        clauses.append("(LOWER(department) LIKE ? OR LOWER(programme_name) LIKE ?)")
+        d = f"%{department.strip().lower()}%"
+        params.extend([d, d])
+    if keyword:
+        k = f"%{keyword.strip().lower()}%"
+        clauses.append(
+            "(LOWER(programme_name) LIKE ? OR LOWER(department) LIKE ? OR LOWER(notes) LIKE ?)"
+        )
+        params.extend([k, k, k])
+
+    sql = "SELECT programme_name, level, stream, shift, gender, department, notes FROM programmes"
+    if clauses:
+        sql += " WHERE " + " AND ".join(f"({c})" for c in clauses)
+    sql += " ORDER BY level, stream, programme_name"
+
+    with _connect(db_path) as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [dict(r) for r in rows]
+
+
+def query_fees(
+    course_or_keyword: str | None = None,
+    stream: str | None = None,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Query JMC annual fee structure by course name (e.g. MCA, MBA, BCA, B.Sc CS) or stream."""
+    init_db(db_path)
+    clauses: list[str] = []
+    params: list[str] = []
+
+    if course_or_keyword:
+        raw = course_or_keyword.strip().lower()
+        normalized = raw.replace(".", "").replace(" ", "")
+        clauses.append(
+            "(LOWER(course_name) LIKE ? OR REPLACE(REPLACE(LOWER(course_name), '.', ''), ' ', '') LIKE ? OR LOWER(notes) LIKE ?)"
+        )
+        params.extend([f"%{raw}%", f"%{normalized}%", f"%{raw}%"])
+    if stream:
+        s = stream.strip().lower()
+        if s in ("sf", "self financing", "self-finance", "self finance"):
+            s = "self-financing"
+        clauses.append("LOWER(stream) LIKE ?")
+        params.append(f"%{s}%")
+
+    sql = "SELECT course_name, level, stream, fee_2025_26, fee_2026_27, notes FROM fees"
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY level, course_name"
+
+    with _connect(db_path) as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [dict(r) for r in rows]
+
+
+def query_scholarships(
+    category: str | None = None,
+    keyword: str | None = None,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Search JMC scholarships by community/category or keyword."""
+    init_db(db_path)
+    clauses: list[str] = []
+    params: list[str] = []
+
+    if category:
+        c = f"%{category.strip().lower()}%"
+        clauses.append("(LOWER(category) LIKE ? OR LOWER(scholarship_name) LIKE ?)")
+        params.extend([c, c])
+    if keyword:
+        k = f"%{keyword.strip().lower()}%"
+        clauses.append(
+            "(LOWER(scholarship_name) LIKE ? OR LOWER(category) LIKE ? OR LOWER(details) LIKE ? OR LOWER(provider) LIKE ?)"
+        )
+        params.extend([k, k, k, k])
+
+    sql = "SELECT scholarship_name, category, eligible_stream, provider, details FROM scholarships"
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+
+    with _connect(db_path) as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [dict(r) for r in rows]
+
+
+def query_contacts(
+    unit_or_keyword: str | None = None,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Lookup official JMC contact details for college offices, COE, hostel, library, placement cell."""
+    init_db(db_path)
+    sql = "SELECT office_or_unit, phone, email, location_or_url, notes FROM contacts"
+    params: list[str] = []
+    if unit_or_keyword:
+        k = f"%{unit_or_keyword.strip().lower()}%"
+        sql += " WHERE LOWER(office_or_unit) LIKE ? OR LOWER(notes) LIKE ? OR LOWER(location_or_url) LIKE ?"
+        params.extend([k, k, k])
+
+    with _connect(db_path) as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [dict(r) for r in rows]
+
+
+def query_calendar(
+    iso_date: str | None = None,
+    month: str | None = None,
+    keyword: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Query the exact JMC 2026-2027 day-by-day Academic Calendar table."""
+    init_db(db_path)
+    clauses: list[str] = []
+    params: list[str] = []
+
+    if iso_date:
+        clauses.append("iso_date = ?")
+        params.append(iso_date.strip())
+    if start_date:
+        clauses.append("iso_date >= ?")
+        params.append(start_date.strip())
+    if end_date:
+        clauses.append("iso_date <= ?")
+        params.append(end_date.strip())
+    if month:
+        clauses.append("LOWER(month_label) LIKE ?")
+        params.append(f"%{month.strip().lower()}%")
+    if keyword:
+        k = f"%{keyword.strip().lower()}%"
+        clauses.append("(LOWER(particulars) LIKE ? OR LOWER(status) LIKE ? OR LOWER(day_of_week) LIKE ?)")
+        params.extend([k, k, k])
+
+    sql = "SELECT iso_date, month_label, day_of_week, status, working_day, particulars FROM academic_calendar"
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY iso_date LIMIT 60"
+
+    with _connect(db_path) as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [dict(r) for r in rows]
+
+
+def query_syllabus(
+    programme: str | None = None,
+    semester: str | None = None,
+    keyword: str | None = None,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Query exact 2026-2027 semester-wise JMC subjects & course codes by programme (e.g. MCA, BCA, B.Sc CS, B.Com)."""
+    init_db(db_path)
+    clauses: list[str] = []
+    params: list[str] = []
+
+    if programme:
+        raw = programme.strip().lower()
+        norm = raw.replace(".", "").replace(" ", "")
+        clauses.append(
+            "(LOWER(programme) LIKE ? OR REPLACE(REPLACE(LOWER(programme), '.', ''), ' ', '') LIKE ? OR LOWER(source_pdf) LIKE ?)"
+        )
+        params.extend([f"%{raw}%", f"%{norm}%", f"%{raw}%"])
+    if semester:
+        s = semester.strip().lower()
+        m = re.search(r"([1-6])", s)
+        if m:
+            clauses.append("LOWER(semester) LIKE ?")
+            params.append(f"%semester {m.group(1)}%")
+        else:
+            clauses.append("LOWER(semester) LIKE ?")
+            params.append(f"%{s}%")
+    if keyword:
+        k = f"%{keyword.strip().lower()}%"
+        clauses.append("(LOWER(course_title) LIKE ? OR LOWER(course_code) LIKE ?)")
+        params.extend([k, k])
+
+    sql = "SELECT programme, semester, course_code, course_title, source_pdf, page FROM syllabus_subjects"
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY programme, semester, course_code LIMIT 80"
+
+    with _connect(db_path) as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [dict(r) for r in rows]
+
+
+def query_bus_routes(
+    stop_or_route: str | None = None,
+    shift: str | None = None,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Lookup JMC college bus routes by stop, area, route number, or shift."""
+    init_db(db_path)
+    clauses: list[str] = []
+    params: list[str] = []
+
+    if stop_or_route:
+        k = f"%{stop_or_route.strip().lower()}%"
+        clauses.append(
+            "(LOWER(route_no) LIKE ? OR LOWER(route_name) LIKE ? OR LOWER(major_stops) LIKE ?)"
+        )
+        params.extend([k, k, k])
+    if shift:
+        clauses.append("LOWER(shift_covered) LIKE ?")
+        params.append(f"%{shift.strip().lower()}%")
+
+    sql = "SELECT route_no, route_name, major_stops, departure_time, shift_covered, notes FROM bus_routes"
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+
+    with _connect(db_path) as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [dict(r) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Analytics: Query Logs, Unanswered Questions & User Feedback
+# ---------------------------------------------------------------------------
+
+def log_query(
+    user_query: str,
+    rewritten_query: str,
+    tools_used: list[str],
+    answered: bool,
+    sources_count: int,
+    latency_ms: int,
+    response_preview: str,
+    db_path: Path | None = None,
+) -> int:
+    """Persist a query interaction for admin analytics and unanswered-question tracking."""
+    init_db(db_path)
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO query_logs
+                (created_at, user_query, rewritten_query, tools_used, answered, sources_count, latency_ms, response_preview)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                now,
+                user_query,
+                rewritten_query,
+                ", ".join(tools_used),
+                1 if answered else 0,
+                sources_count,
+                latency_ms,
+                response_preview[:300],
+            ),
+        )
+        return int(cur.lastrowid)
+
+
+def record_feedback(
+    user_query: str,
+    rating: str,
+    query_log_id: int | None = None,
+    comment: str = "",
+    db_path: Path | None = None,
+) -> None:
+    """Record student thumbs-up / thumbs-down feedback."""
+    init_db(db_path)
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO feedback (created_at, query_log_id, user_query, rating, comment)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (now, query_log_id, user_query, rating, comment),
+        )
+
+
+def record_auto_learned(
+    user_query: str,
+    rewritten_query: str,
+    saved_file: str,
+    source_urls: list[str],
+    summary_preview: str,
+    db_path: Path | None = None,
+) -> int:
+    """Log a web-learned knowledge entry saved into data/auto_learned/."""
+    init_db(db_path)
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO auto_learned
+                (created_at, user_query, rewritten_query, saved_file, source_urls, summary_preview)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (now, user_query, rewritten_query, saved_file, " | ".join(source_urls), summary_preview[:300]),
+        )
+        return int(cur.lastrowid)
+
+
+def get_auto_learned_entries(db_path: Path | None = None) -> list[dict[str, Any]]:
+    """Return recently auto-learned knowledge files for Admin review."""
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT id, created_at, user_query, saved_file, source_urls, summary_preview
+            FROM auto_learned
+            ORDER BY id DESC
+            LIMIT 100
+            """
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_auto_learned_entry(entry_id: int, db_path: Path | None = None) -> str:
+    """Remove an auto_learned record from SQLite and return its relative file path."""
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT saved_file FROM auto_learned WHERE id = ?", (entry_id,)).fetchone()
+        if not row:
+            return ""
+        rel_file = str(row["saved_file"])
+        conn.execute("DELETE FROM auto_learned WHERE id = ?", (entry_id,))
+        return rel_file
+
+
+def get_analytics_summary(db_path: Path | None = None) -> dict[str, Any]:
+    """Return high-level metrics and tables for the Admin Analytics dashboard."""
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        total_queries = conn.execute("SELECT COUNT(*) FROM query_logs").fetchone()[0]
+        unanswered_count = conn.execute(
+            "SELECT COUNT(*) FROM query_logs WHERE answered = 0"
+        ).fetchone()[0]
+        avg_latency = conn.execute(
+            "SELECT COALESCE(ROUND(AVG(latency_ms)), 0) FROM query_logs"
+        ).fetchone()[0]
+        thumbs_up = conn.execute(
+            "SELECT COUNT(*) FROM feedback WHERE rating = 'up'"
+        ).fetchone()[0]
+        thumbs_down = conn.execute(
+            "SELECT COUNT(*) FROM feedback WHERE rating = 'down'"
+        ).fetchone()[0]
+
+        unanswered_rows = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT id, created_at, user_query, rewritten_query, response_preview
+                FROM query_logs
+                WHERE answered = 0
+                ORDER BY id DESC
+                LIMIT 50
+                """
+            ).fetchall()
+        ]
+        recent_rows = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT id, created_at, user_query, tools_used, answered, sources_count, latency_ms
+                FROM query_logs
+                ORDER BY id DESC
+                LIMIT 50
+                """
+            ).fetchall()
+        ]
+        table_counts = {
+            t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+            for t in ("programmes", "fees", "scholarships", "contacts", "academic_calendar", "syllabus_subjects", "bus_routes")
+        }
+
+    return {
+        "total_queries": total_queries,
+        "unanswered_count": unanswered_count,
+        "avg_latency_ms": int(avg_latency),
+        "thumbs_up": thumbs_up,
+        "thumbs_down": thumbs_down,
+        "unanswered_queries": unanswered_rows,
+        "recent_queries": recent_rows,
+        "table_counts": table_counts,
+    }

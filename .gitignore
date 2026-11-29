@@ -1,0 +1,21 @@
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Secrets (set GEMINI_API_KEY in Render Environment Variables — never commit .env!)
+.env
+.streamlit/secrets.toml
+
+# Exclude heavy raw PDF archives (~443 MB) from GitHub/Render;
+# Pre-built FAISS + SQLite knowledge base in storage/ (~11.9 MB) ships directly for instant Render boot!
+data/**/*.pdf
+data/*.pdf
+data/web_synced/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/

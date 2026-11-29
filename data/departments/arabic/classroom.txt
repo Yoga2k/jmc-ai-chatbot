@@ -1,0 +1,5 @@
+Particulars	Numbers
+Class Room	10
+Seminar Hall	1
+Computer Lab	1
+Library	2
