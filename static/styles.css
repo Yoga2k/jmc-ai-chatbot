@@ -628,12 +628,6 @@ a:focus-visible,
   text-overflow: ellipsis;
 }
 
-.building-cutout {
-  height: 40px;
-  width: auto;
-  object-fit: contain;
-}
-
 .day-order-pill {
   display: inline-flex;
   align-items: center;
@@ -691,10 +685,15 @@ a:focus-visible,
   animation: jmcPopIn 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-.welcome-cutout {
-  height: 84px;
-  width: auto;
-  object-fit: contain;
+.welcome-bot-avatar {
+  width: 112px;
+  height: 112px;
+  border-radius: 26px;
+  object-fit: cover;
+  border: 1.5px solid color-mix(in oklab, #fde68a 42%, transparent);
+  box-shadow:
+    0 14px 32px rgba(0, 0, 0, 0.45),
+    0 0 24px color-mix(in oklab, #34d399 24%, transparent);
 }
 
 .welcome-title {
@@ -1638,7 +1637,6 @@ dialog.jmc-modal-wide {
   .mobile-only {
     display: inline-flex;
   }
-  .building-cutout,
   .brand-crest {
     display: none;
   }

@@ -472,8 +472,8 @@
       const stats = state.bootstrap?.stats;
       container.innerHTML = `
         <div class="welcome-hero jmc-glass-card">
-          <img src="/assets/jmc_building_cutout.webp" alt="Jamal Mohamed College"
-               class="welcome-cutout jmc-cutout-shadow" onerror="this.style.display='none'" />
+          <img src="/assets/jmc_ai_bot.webp" alt="JMC AI Assistant Bot"
+               class="welcome-bot-avatar" width="112" height="112" onerror="this.style.display='none'" />
           <h2 class="welcome-title">Vanakkam! Jamal Mohamed College AI Assistant</h2>
           <p class="welcome-sub">
             Built for <strong>all UG/PG Students &amp; Staff</strong> — ask about weekly day orders, any department fees,
