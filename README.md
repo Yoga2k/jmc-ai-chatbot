@@ -4,7 +4,7 @@ An intelligent, multilingual (**English, Tamil & Tanglish**) AI Student Assistan
 
 ---
 
-## Architecture (Plan B — Advanced Agentic RAG)
+## Architecture (Advanced Agentic RAG)
 
 ```text
 Student Question (English / Tamil / Tanglish)
