@@ -35,9 +35,9 @@ def _img_data_uri(filename: str, mime: str) -> str:
     return f"data:{mime};base64,{b64}"
 
 
-bg_campus_uri = _img_data_uri("jmc_campus_bg.jpg", "image/jpeg")
-arch_banner_uri = _img_data_uri("jmc_arch_banner.jpg", "image/jpeg")
-building_cutout_uri = _img_data_uri("jmc_building_cutout.png", "image/png")
+bg_campus_uri = _img_data_uri("jmc_campus_bg.webp", "image/webp") or _img_data_uri("jmc_campus_bg.jpg", "image/jpeg")
+arch_banner_uri = _img_data_uri("jmc_arch_banner.webp", "image/webp") or _img_data_uri("jmc_arch_banner.jpg", "image/jpeg")
+building_cutout_uri = _img_data_uri("jmc_building_cutout.webp", "image/webp") or _img_data_uri("jmc_building_cutout.png", "image/png")
 
 bg_layer = (
     f"linear-gradient(135deg var(--in-oklab), rgba(4, 22, 18, 0.74) 0%, rgba(8, 38, 30, 0.64) 50%, rgba(6, 20, 28, 0.80) 100%), "
@@ -95,13 +95,13 @@ st.markdown(
         border-bottom: 1px solid rgba(255, 255, 255, 0.12);
     }}
 
-    /* Frosted Glass Sidebar */
+    /* Frosted Glass Sidebar (GPU-light 12px blur for 60fps scrolling) */
     [data-testid="stSidebar"] > div:first-child {{
-        background: linear-gradient(180deg var(--in-oklab), rgba(5, 26, 21, 0.78) 0%, rgba(6, 22, 26, 0.84) 100%) !important;
-        backdrop-filter: blur(22px) saturate(165%);
-        -webkit-backdrop-filter: blur(22px) saturate(165%);
+        background: linear-gradient(180deg var(--in-oklab), rgba(5, 26, 21, 0.80) 0%, rgba(6, 22, 26, 0.86) 100%) !important;
+        backdrop-filter: blur(12px) saturate(145%);
+        -webkit-backdrop-filter: blur(12px) saturate(145%);
         border-right: 1px solid var(--glass-border);
-        box-shadow: 6px 0 28px rgba(2, 10, 8, 0.35);
+        box-shadow: 6px 0 24px rgba(2, 10, 8, 0.32);
     }}
 
     .sidebar-crest {{
@@ -204,8 +204,8 @@ st.markdown(
     /* Frosted Glass Chat Messages */
     [data-testid="stChatMessage"] {{
         background: var(--glass-bg) !important;
-        backdrop-filter: blur(18px) saturate(155%);
-        -webkit-backdrop-filter: blur(18px) saturate(155%);
+        backdrop-filter: blur(12px) saturate(145%);
+        -webkit-backdrop-filter: blur(12px) saturate(145%);
         border: 1px solid var(--glass-border);
         border-radius: 18px !important;
         padding: 0.95rem 1.15rem !important;
@@ -337,6 +337,11 @@ st.markdown(
 )
 
 
+@st.cache_data(ttl=30)
+def _cached_table_counts() -> dict[str, int]:
+    return structured_db.get_analytics_summary()["table_counts"]
+
+
 @st.cache_resource
 def get_engine() -> JMCAgenticRAG:
     structured_db.init_db()
@@ -434,7 +439,7 @@ with st.sidebar:
 
     st.divider()
     manifest = engine.store.manifest or {}
-    db_stats = structured_db.get_analytics_summary()["table_counts"]
+    db_stats = _cached_table_counts()
     st.markdown("### 📚 Knowledge Base")
     col_a, col_b = st.columns(2)
     col_a.metric("Indexed Files", manifest.get("files_indexed", 0))
@@ -596,43 +601,52 @@ if active_page == "💬 Student Chat":
                 st.markdown(offline_reply)
                 st.session_state.messages.append({"role": "assistant", "content": offline_reply})
             else:
-                with st.spinner("Searching JMC knowledge base..."):
-                    try:
-                        history_for_llm = [
-                            {"role": m["role"], "content": m["content"]}
-                            for m in st.session_state.messages[:-1]
-                        ]
-                        res = engine.ask(
-                            user_query=prompt,
-                            chat_history=history_for_llm,
-                            api_key=active_key,
-                            model_name=active_model,
-                            enable_rerank=enable_rerank,
-                            enable_auto_learn=enable_auto_learn,
-                        )
-                        st.markdown(res.answer)
-                        st.session_state.messages.append(
-                            {
-                                "role": "assistant",
-                                "content": res.answer,
-                                "user_query": prompt,
-                                "sources": res.sources,
-                                "query_log_id": res.query_log_id,
-                                "meta": {
-                                    "model_used": res.model_used,
-                                    "rewritten_query": res.rewritten_query,
-                                    "detected_language": res.detected_language,
-                                    "tool_trace": res.tool_trace,
-                                    "answered": res.answered,
-                                    "auto_learned": res.auto_learned,
-                                    "auto_learned_file": res.auto_learned_file,
-                                    "latency_ms": res.latency_ms,
-                                },
-                            }
-                        )
-                        st.rerun()
-                    except Exception as exc:  # noqa: BLE001
-                        st.error(f"Error calling Gemini API: {exc}")
+                stream_placeholder = st.empty()
+                streamed_buf: list[str] = []
+
+                def _on_token(delta: str) -> None:
+                    streamed_buf.append(delta)
+                    stream_placeholder.markdown("".join(streamed_buf) + "▌")
+
+                try:
+                    stream_placeholder.markdown("*Thinking...*")
+                    history_for_llm = [
+                        {"role": m["role"], "content": m["content"]}
+                        for m in st.session_state.messages[:-1]
+                    ]
+                    res = engine.ask(
+                        user_query=prompt,
+                        chat_history=history_for_llm,
+                        api_key=active_key,
+                        model_name=active_model,
+                        enable_rerank=enable_rerank,
+                        enable_auto_learn=enable_auto_learn,
+                        on_token=_on_token,
+                    )
+                    stream_placeholder.markdown(res.answer)
+                    st.session_state.messages.append(
+                        {
+                            "role": "assistant",
+                            "content": res.answer,
+                            "user_query": prompt,
+                            "sources": res.sources,
+                            "query_log_id": res.query_log_id,
+                            "meta": {
+                                "model_used": res.model_used,
+                                "rewritten_query": res.rewritten_query,
+                                "detected_language": res.detected_language,
+                                "tool_trace": res.tool_trace,
+                                "answered": res.answered,
+                                "auto_learned": res.auto_learned,
+                                "auto_learned_file": res.auto_learned_file,
+                                "latency_ms": res.latency_ms,
+                            },
+                        }
+                    )
+                    st.rerun()
+                except Exception as exc:  # noqa: BLE001
+                    stream_placeholder.empty()
+                    st.error(f"Error calling Gemini API: {exc}")
 
 # ---------------------------------------------------------------------------
 # PAGE 2: Admin & Knowledge Base Manager
