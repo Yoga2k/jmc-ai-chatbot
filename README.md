@@ -1,4 +1,4 @@
-# 🎓 Jamal Mohamed College (Autonomous), Tiruchirappalli — AI Student Assistant (Plan B Advanced Agentic RAG)
+# 🎓 Jamal Mohamed College (Autonomous), Tiruchirappalli — AI Student Assistant ( Advanced Agentic RAG)
 
 An intelligent, multilingual (**English, Tamil & Tanglish**) AI Student Assistant built for **Jamal Mohamed College (Autonomous), Tiruchirappalli** (`www.jmc.edu`).
 
