@@ -949,9 +949,18 @@
         headers: { 'X-Admin-Pin': state.adminPin },
         body: formData,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Upload failed');
-      statusEl.textContent = `✅ Indexed "${data.filename}" (+${data.chunks_added} chunks · Total: ${data.total_chunks})`;
+      const rawText = await res.text();
+      let data = {};
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        throw new Error(rawText.slice(0, 140) || `Server error (HTTP ${res.status})`);
+      }
+      if (!res.ok) throw new Error(data.detail || `Upload failed (HTTP ${res.status})`);
+      const note = data.chunks_added > 0
+        ? `✅ Indexed "${data.filename}" (+${data.chunks_added} new chunks · Total: ${data.total_chunks})`
+        : `✅ "${data.filename}" processed (${data.chunks_extracted || 0} chunks — already indexed · Total: ${data.total_chunks})`;
+      statusEl.textContent = note;
       fileInput.value = '';
       await loadAdminDashboard();
     } catch (err) {
@@ -966,16 +975,25 @@
     const btn = document.getElementById('adminSyncBtn');
     const statusEl = document.getElementById('adminUploadStatus');
     btn.disabled = true;
-    statusEl.textContent = '⏳ Rebuilding SQLite & FAISS local index…';
+    statusEl.textContent = '⏳ Syncing SQLite & FAISS index…';
     statusEl.classList.remove('hidden');
     try {
       const res = await fetch('/api/admin/sync', {
         method: 'POST',
         headers: { 'X-Admin-Pin': state.adminPin },
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Sync failed');
-      statusEl.textContent = `✅ Rebuilt cleanly! Total indexed chunks: ${data.total_chunks}`;
+      const rawText = await res.text();
+      let data = {};
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        throw new Error(rawText.slice(0, 140) || `Server error (HTTP ${res.status})`);
+      }
+      if (!res.ok) throw new Error(data.detail || `Sync failed (HTTP ${res.status})`);
+      const modeLabel = data.stats?.mode === 'cloud_incremental_safe_sync'
+        ? 'Safe Cloud Sync'
+        : 'Full Index Rebuild';
+      statusEl.textContent = `✅ ${modeLabel} complete! Total indexed chunks: ${data.total_chunks}`;
       await loadAdminDashboard();
     } catch (err) {
       statusEl.textContent = `❌ ${err.message}`;

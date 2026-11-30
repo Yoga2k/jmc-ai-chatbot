@@ -30,7 +30,7 @@ import ingest
 import structured_db
 from agent_rag import JMCAgenticRAG
 
-ALLOWED_UPLOAD_EXTS = {".pdf", ".docx", ".txt", ".md", ".jpg", ".jpeg", ".png", ".webp"}
+ALLOWED_UPLOAD_EXTS = {".pdf", ".docx", ".txt", ".md", ".csv", ".jpg", ".jpeg", ".png", ".webp"}
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB
 
 rag_engine: JMCAgenticRAG | None = None
@@ -345,17 +345,29 @@ async def admin_upload_document(file: UploadFile = File(...)) -> dict[str, Any]:
 
     rag = _get_rag()
 
-    def _index_file() -> int:
-        chunks = document_loader.load_document(dest, api_key=config.get_api_key())
+    def _index_file() -> tuple[int, int]:
+        chunks = document_loader.load_file_chunks(
+            dest,
+            base_dir=config.DATA_DIR,
+            api_key=config.get_api_key(),
+        )
         if not chunks:
-            return 0
-        rag.store.add_chunks_incremental(chunks, api_key=config.get_api_key())
-        return len(chunks)
+            return 0, 0
+        added = rag.store.add_chunks_incremental(chunks, api_key=config.get_api_key())
+        return len(chunks), added
 
-    added_chunks = await asyncio.to_thread(_index_file)
+    try:
+        extracted_chunks, added_chunks = await asyncio.to_thread(_index_file)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to index '{dest.name}': {type(exc).__name__}: {exc}",
+        ) from exc
+
     return {
         "ok": True,
         "filename": dest.name,
+        "chunks_extracted": extracted_chunks,
         "chunks_added": added_chunks,
         "total_chunks": len(rag.store.chunks),
     }
@@ -363,15 +375,55 @@ async def admin_upload_document(file: UploadFile = File(...)) -> dict[str, Any]:
 
 @app.post("/api/admin/sync", dependencies=[Depends(require_admin)])
 async def admin_sync_index() -> dict[str, Any]:
-    """Rebuild structured SQLite tables & local FAISS index cleanly."""
+    """Safely sync structured tables & incremental uploads (preserves pre-built index on Render)."""
     rag = _get_rag()
 
     def _run_sync() -> dict[str, Any]:
-        stats = ingest.build_all(use_gemini_embeddings=False)
-        rag.reload_index()
-        return stats
+        # Count raw PDFs in data/ (present locally, excluded on lightweight Render deploy)
+        raw_pdfs = [
+            p for p in config.DATA_DIR.rglob("*.pdf")
+            if p.parent.resolve() != config.UPLOADS_DIR.resolve()
+        ]
+        if len(raw_pdfs) >= 10:
+            report = ingest.run_ingestion(
+                enable_vision_ocr=False,
+                local_vectors=True,
+            )
+            rag.reload_index()
+            return {"mode": "full_local_rebuild", "report": report}
 
-    stats = await asyncio.to_thread(_run_sync)
+        # Cloud/Render safe mode: sync structured CSVs + incrementally index uploads/ & auto_learned/
+        # without wiping the pre-built 3,600+ PDF chunks in storage/!
+        sqlite_counts = structured_db.sync_structured_csvs()
+        added_total = 0
+        for folder in (config.UPLOADS_DIR, config.AUTO_LEARNED_DIR):
+            if not folder.exists():
+                continue
+            for fpath in sorted(folder.rglob("*")):
+                if fpath.is_file() and fpath.suffix.lower() in document_loader.SUPPORTED_EXTENSIONS:
+                    chunks = document_loader.load_file_chunks(
+                        fpath,
+                        base_dir=config.DATA_DIR,
+                        api_key=config.get_api_key(),
+                    )
+                    if chunks:
+                        added_total += rag.store.add_chunks_incremental(
+                            chunks, api_key=config.get_api_key()
+                        )
+        return {
+            "mode": "cloud_incremental_safe_sync",
+            "sqlite_counts": sqlite_counts,
+            "incremental_chunks_added": added_total,
+        }
+
+    try:
+        stats = await asyncio.to_thread(_run_sync)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=500,
+            detail=f"Sync failed: {type(exc).__name__}: {exc}",
+        ) from exc
+
     return {"ok": True, "stats": stats, "total_chunks": len(rag.store.chunks)}
 
 
