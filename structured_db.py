@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import re
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -113,6 +113,10 @@ def init_db(db_path: Path | None = None) -> None:
                 user_query TEXT NOT NULL,
                 rating TEXT NOT NULL CHECK(rating IN ('up', 'down')),
                 comment TEXT DEFAULT '',
+                client_token TEXT DEFAULT '',
+                reasons TEXT DEFAULT '',
+                answer_preview TEXT DEFAULT '',
+                status TEXT DEFAULT 'open',
                 FOREIGN KEY(query_log_id) REFERENCES query_logs(id)
             );
 
@@ -126,6 +130,22 @@ def init_db(db_path: Path | None = None) -> None:
                 summary_preview TEXT DEFAULT ''
             );
             """
+        )
+
+        # Non-destructive schema migration for existing SQLite databases
+        existing_cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(feedback)").fetchall()
+        }
+        for col_name, col_def in (
+            ("client_token", "TEXT DEFAULT ''"),
+            ("reasons", "TEXT DEFAULT ''"),
+            ("answer_preview", "TEXT DEFAULT ''"),
+            ("status", "TEXT DEFAULT 'open'"),
+        ):
+            if col_name not in existing_cols:
+                conn.execute(f"ALTER TABLE feedback ADD COLUMN {col_name} {col_def}")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_feedback_client_token ON feedback(client_token)"
         )
 
 
@@ -511,19 +531,142 @@ def record_feedback(
     rating: str,
     query_log_id: int | None = None,
     comment: str = "",
+    client_token: str = "",
+    reasons: list[str] | None = None,
+    answer_preview: str = "",
     db_path: Path | None = None,
-) -> None:
-    """Record student thumbs-up / thumbs-down feedback."""
+) -> int:
+    """Record private student/staff thumbs-up or thumbs-down feedback with optional reason tags."""
     init_db(db_path)
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    reasons_str = " | ".join(r.strip() for r in (reasons or []) if r and r.strip())
+    status = "resolved" if rating == "up" else "open"
     with _connect(db_path) as conn:
-        conn.execute(
+        cur = conn.execute(
             """
-            INSERT INTO feedback (created_at, query_log_id, user_query, rating, comment)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO feedback
+                (created_at, query_log_id, user_query, rating, comment, client_token, reasons, answer_preview, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (now, query_log_id, user_query, rating, comment),
+            (
+                now,
+                query_log_id,
+                user_query[:500],
+                rating,
+                comment.strip()[:800],
+                client_token.strip()[:120],
+                reasons_str[:400],
+                answer_preview.strip()[:400],
+                status,
+            ),
         )
+        return int(cur.lastrowid)
+
+
+def get_user_feedback(
+    client_token: str,
+    limit: int = 50,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Return ONLY the feedback entries submitted by this specific browser/device token."""
+    token = (client_token or "").strip()
+    if not token:
+        return []
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT id, created_at, query_log_id, user_query, rating, comment, reasons, answer_preview, status
+            FROM feedback
+            WHERE client_token = ?
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (token, limit),
+        ).fetchall()
+    result: list[dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        d["reasons"] = [x.strip() for x in (d.get("reasons") or "").split("|") if x.strip()]
+        result.append(d)
+    return result
+
+
+def get_all_feedback(
+    status: str | None = None,
+    limit: int = 120,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Admin-only view of all student/staff feedback across devices."""
+    init_db(db_path)
+    sql = """
+        SELECT id, created_at, query_log_id, user_query, rating, comment, reasons, answer_preview, status
+        FROM feedback
+    """
+    params: list[Any] = []
+    if status in ("open", "resolved"):
+        sql += " WHERE status = ?"
+        params.append(status)
+    sql += " ORDER BY id DESC LIMIT ?"
+    params.append(limit)
+    with _connect(db_path) as conn:
+        rows = conn.execute(sql, params).fetchall()
+    result: list[dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        d["reasons"] = [x.strip() for x in (d.get("reasons") or "").split("|") if x.strip()]
+        result.append(d)
+    return result
+
+
+def update_feedback_status(
+    feedback_id: int,
+    status: str,
+    db_path: Path | None = None,
+) -> bool:
+    """Admin-only: mark a feedback item open or resolved."""
+    if status not in ("open", "resolved"):
+        return False
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            "UPDATE feedback SET status = ? WHERE id = ?",
+            (status, feedback_id),
+        )
+        return cur.rowcount > 0
+
+
+def get_today_campus_status(db_path: Path | None = None) -> dict[str, Any]:
+    """Return live IST date and official JMC Academic Calendar day order/status for today."""
+    init_db(db_path)
+    ist = timezone(timedelta(hours=5, minutes=30))
+    now_ist = datetime.now(ist)
+    iso_today = now_ist.strftime("%Y-%m-%d")
+    rows = query_calendar(iso_date=iso_today, db_path=db_path)
+    if rows:
+        row = rows[0]
+        raw_status = (row.get("status") or "").strip()
+        working_day = (row.get("working_day") or "").strip()
+        particulars = (row.get("particulars") or "").strip()
+        badge = f"Day {working_day}" if working_day else (raw_status or "Campus")
+        return {
+            "iso_date": iso_today,
+            "display_date": now_ist.strftime("%a, %d %b %Y"),
+            "short_date": now_ist.strftime("%a, %d %b"),
+            "status": raw_status or "Working Day",
+            "working_day": working_day,
+            "particulars": particulars,
+            "badge": badge,
+        }
+    return {
+        "iso_date": iso_today,
+        "display_date": now_ist.strftime("%a, %d %b %Y"),
+        "short_date": now_ist.strftime("%a, %d %b"),
+        "status": "Campus Portal Live",
+        "working_day": "",
+        "particulars": "",
+        "badge": now_ist.strftime("%a · %d %b"),
+    }
 
 
 def record_auto_learned(

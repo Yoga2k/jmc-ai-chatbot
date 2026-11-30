@@ -16,6 +16,8 @@ WEB_SYNCED_DIR = DATA_DIR / "web_synced"
 AUTO_LEARNED_DIR = DATA_DIR / "auto_learned"
 UPLOADS_DIR = DATA_DIR / "uploads"
 STORAGE_DIR = BASE_DIR / "storage"
+STATIC_DIR = BASE_DIR / "static"
+ASSETS_DIR = BASE_DIR / "assets"
 
 # Persistence paths
 SQLITE_DB_PATH = STORAGE_DIR / "jmc_structured.db"
@@ -56,6 +58,9 @@ COLLEGE_NAME = "Jamal Mohamed College (Autonomous), Tiruchirappalli"
 COLLEGE_WEBSITE = "https://www.jmc.edu"
 COLLEGE_PHONE = "(0431) 2331135 / +91 8903151035"
 COLLEGE_EMAIL = "princi@jmc.edu"
+
+# Admin panel PIN (override via ADMIN_PIN in .env or Render Environment Variables)
+ADMIN_PIN = os.getenv("ADMIN_PIN", "1951").strip() or "1951"
 
 
 def get_api_key(override: str | None = None) -> str:

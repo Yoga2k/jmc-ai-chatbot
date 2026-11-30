@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#04130f" />
+  <meta name="description" content="Official AI Assistant for all Students and Staff of Jamal Mohamed College (Autonomous), Tiruchirappalli — UG/PG Fees, Syllabi, Academic Calendar, Day Orders, Scholarships &amp; Intercom." />
+  <title>JMC AI Assistant — Jamal Mohamed College (Autonomous)</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body class="jmc-campus-backdrop">
+  <div class="app-shell">
+
+    <!-- =================================================================== -->
+    <!-- DESKTOP LEFT GLASS RAIL (Collapses cleanly on mobile < 960px)        -->
+    <!-- =================================================================== -->
+    <aside id="desktopRail" class="desktop-rail jmc-glass-elevated" aria-label="Campus menu and shortcuts">
+      <div class="rail-scroll jmc-scroll">
+        <!-- Heritage Banner Card -->
+        <div class="heritage-card">
+          <img src="/assets/jmc_arch_banner.webp" alt="Jamal Mohamed College Entrance Arch"
+               class="heritage-img" loading="eager" onerror="this.style.display='none'" />
+          <div class="heritage-overlay">
+            <div class="heritage-badges">
+              <span class="badge-gold">NAAC A++</span>
+              <span class="badge-live">
+                <span class="pulse-dot" aria-hidden="true"></span>
+                <span class="js-today-badge">Loading…</span>
+              </span>
+            </div>
+            <div class="heritage-title">Jamal Mohamed College</div>
+            <div class="heritage-sub">Students &amp; Staff AI Portal</div>
+          </div>
+        </div>
+
+        <button type="button" class="btn-new-chat" data-action="new-chat">
+          <span aria-hidden="true">＋</span>
+          <span>New Chat</span>
+        </button>
+
+        <!-- User-Customizable Menu (+ Add) -->
+        <section class="rail-section" aria-labelledby="railShortcutsHeading">
+          <div class="section-head">
+            <h2 id="railShortcutsHeading" class="section-title gold-text">⚡ My Custom Menu</h2>
+            <button type="button" class="btn-add-pill" data-open-modal="shortcut">＋ Add</button>
+          </div>
+          <div id="desktopShortcutsList" class="shortcut-list"></div>
+        </section>
+
+        <!-- Optional Chat History Toggle -->
+        <section class="rail-section rail-divider" aria-labelledby="railHistoryHeading">
+          <div class="section-head">
+            <h2 id="railHistoryHeading" class="section-title">🕒 Chat History</h2>
+            <button type="button" role="switch" aria-checked="true" aria-label="Save chat history on this device"
+                    class="jmc-switch js-history-toggle" data-action="toggle-history">
+              <span class="jmc-switch-knob"></span>
+            </button>
+          </div>
+          <div id="desktopHistoryList" class="history-list"></div>
+        </section>
+      </div>
+
+      <!-- Rail Footer: My Feedback Only + Locked Admin -->
+      <div class="rail-footer">
+        <button type="button" class="btn-my-feedback jmc-glass-card" data-open-modal="myfeedback">
+          <span class="btn-my-fb-label"><span aria-hidden="true">💬</span> My Feedback Only</span>
+          <span class="fb-count-badge js-my-fb-count">0</span>
+        </button>
+        <div class="rail-meta">
+          <span>EN · தமிழ் · Tanglish</span>
+          <button type="button" class="btn-admin-link" data-open-modal="admin">
+            <span aria-hidden="true">🔒</span> Admin
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- =================================================================== -->
+    <!-- MAIN CHAT WORKSPACE (Desktop + Full-Screen Mobile Chat)             -->
+    <!-- =================================================================== -->
+    <div class="main-stage">
+      <!-- Single-Row Compact Frosted Header -->
+      <header class="topbar jmc-glass">
+        <div class="topbar-left">
+          <button id="menuToggleBtn" type="button" class="icon-btn jmc-glass-card" aria-label="Open menu">
+            ☰
+          </button>
+          <div class="brand-crest" aria-hidden="true">🕌</div>
+          <div class="brand-copy">
+            <h1 class="brand-title">JMC AI Assistant</h1>
+            <p id="headerSubtitle" class="brand-sub">Students &amp; Staff · All UG/PG Courses · Calendar · Syllabi</p>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <img src="/assets/jmc_building_cutout.webp" alt="Jamal Mohamed College Heritage Building"
+               class="building-cutout jmc-cutout-shadow" loading="eager" onerror="this.style.display='none'" />
+          <span class="day-order-pill">
+            <span class="pulse-dot" aria-hidden="true"></span>
+            <span class="js-today-pill">Campus Live</span>
+          </span>
+          <button type="button" class="icon-btn mobile-only jmc-glass-card gold-icon" data-action="new-chat" aria-label="New chat">
+            ＋
+          </button>
+        </div>
+      </header>
+
+      <!-- Scrollable Chat Messages Area -->
+      <main id="chatMessages" class="chat-messages jmc-scroll" aria-live="polite" aria-label="Conversation">
+        <!-- Populated dynamically by app.js -->
+      </main>
+
+      <!-- Rock-Solid Pinned Bottom Composer (No Bottom 3 Tabs on Phone!) -->
+      <footer class="composer-shell jmc-glass-elevated">
+        <div class="composer-inner">
+          <!-- Native Horizontal Snap-Scrolling Custom Quick Strip (+ Add at end) -->
+          <div id="quickStrip" class="jmc-snap-strip" aria-label="Quick shortcuts"></div>
+
+          <form id="chatForm" class="composer-form">
+            <label for="chatInput" class="sr-only">Ask any Jamal Mohamed College question</label>
+            <input id="chatInput" type="text" autocomplete="off" maxlength="1400"
+                   placeholder="Ask about weekly day orders, any UG/PG fees, syllabus, scholarships, intercom (EN / தமிழ் / Tanglish)…"
+                   class="composer-input" />
+            <button id="sendBtn" type="submit" class="send-btn" aria-label="Send message">
+              <span class="send-label">Send</span>
+              <span aria-hidden="true">↗</span>
+            </button>
+          </form>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- NATIVE <dialog> MOBILE NAVIGATION DRAWER (showModal + Swipe + IO)     -->
+  <!-- ===================================================================== -->
+  <dialog id="mobileDrawerDialog" class="jmc-drawer-dialog" aria-label="Mobile menu drawer">
+    <div id="drawerScrollTrack" class="drawer-scroll-track">
+      <div id="drawerSheet" class="drawer-sheet jmc-glass-elevated">
+        <div class="drawer-body jmc-scroll">
+          <div class="drawer-header">
+            <div>
+              <div class="drawer-title">JMC Menu</div>
+              <div class="drawer-hint">Students &amp; Staff · Swipe left to close</div>
+            </div>
+            <button id="closeMobileDrawerBtn" type="button" class="icon-btn-sm jmc-glass-card" aria-label="Close menu">✕</button>
+          </div>
+
+          <div class="heritage-card heritage-card-sm">
+            <img src="/assets/jmc_arch_banner.webp" alt="Jamal Mohamed College Arch"
+                 class="heritage-img" loading="lazy" onerror="this.style.display='none'" />
+            <div class="heritage-overlay">
+              <div class="heritage-title">Jamal Mohamed College (Autonomous)</div>
+              <div class="heritage-sub js-today-full">Tiruchirappalli · NAAC A++</div>
+            </div>
+          </div>
+
+          <section class="rail-section">
+            <div class="section-head">
+              <h2 class="section-title gold-text">⚡ My Custom Menu</h2>
+              <button type="button" class="btn-add-pill" data-open-modal="shortcut">＋ Add</button>
+            </div>
+            <div id="drawerShortcutsList" class="shortcut-list"></div>
+          </section>
+
+          <section class="rail-section rail-divider">
+            <div class="section-head">
+              <h2 class="section-title">🕒 Save Chat History</h2>
+              <button type="button" role="switch" aria-checked="true" aria-label="Save chat history on this device"
+                      class="jmc-switch js-history-toggle" data-action="toggle-history">
+                <span class="jmc-switch-knob"></span>
+              </button>
+            </div>
+            <div id="drawerHistoryList" class="history-list"></div>
+          </section>
+        </div>
+
+        <div class="rail-footer">
+          <button type="button" class="btn-my-feedback jmc-glass-card" data-open-modal="myfeedback">
+            <span class="btn-my-fb-label"><span aria-hidden="true">💬</span> My Feedback Only</span>
+            <span class="fb-count-badge js-my-fb-count">0</span>
+          </button>
+          <div class="rail-meta">
+            <span>Privacy-First Local Device</span>
+            <button type="button" class="btn-admin-link" data-open-modal="admin">
+              <span aria-hidden="true">🔒</span> Admin
+            </button>
+          </div>
+        </div>
+      </div>
+      <div id="drawerDismissZone" class="drawer-dismiss-zone" aria-hidden="true"></div>
+    </div>
+  </dialog>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 1: ADD CUSTOM SHORTCUT (+ Click & Type Anything!)               -->
+  <!-- ===================================================================== -->
+  <dialog id="shortcutModal" class="jmc-modal-dialog" aria-labelledby="shortcutModalTitle">
+    <div class="modal-card jmc-glass-elevated">
+      <div class="modal-head">
+        <div>
+          <h3 id="shortcutModalTitle" class="modal-title gold-text">＋ Add Your Custom Menu Shortcut</h3>
+          <p class="modal-sub">Pin questions YOU ask often (saved privately on your device — works for all students &amp; staff).</p>
+        </div>
+        <button type="button" class="icon-btn-sm jmc-glass-card" data-close-modal="shortcutModal" aria-label="Close">✕</button>
+      </div>
+
+      <form id="addShortcutForm" class="modal-form">
+        <label for="shortcutPromptInput" class="field-label">Type your shortcut / question</label>
+        <input id="shortcutPromptInput" type="text" required maxlength="100"
+               placeholder="e.g., Weekly day orders, B.Com 3rd sem syllabus, Working Saturdays…"
+               class="field-input" />
+
+        <div class="idea-wrap">
+          <span class="idea-caption">Quick tap ideas:</span>
+          <div class="idea-chips">
+            <button type="button" class="idea-chip" data-fill-shortcut="This week day orders (Mon–Sat)">🗓️ Weekly day orders</button>
+            <button type="button" class="idea-chip" data-fill-shortcut="Working Saturdays this month">📅 Working Saturdays</button>
+            <button type="button" class="idea-chip" data-fill-shortcut="B.Sc Computer Science fees and syllabus">🎓 Dept fees &amp; syllabus</button>
+            <button type="button" class="idea-chip" data-fill-shortcut="Principal, COE and office intercom numbers">☎️ Staff &amp; COE Intercom</button>
+          </div>
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn-ghost jmc-glass-card" data-close-modal="shortcutModal">Cancel</button>
+          <button type="submit" class="btn-gold">＋ Save to My Menu</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 2: MY FEEDBACK ONLY (Private Per-Device History)                -->
+  <!-- ===================================================================== -->
+  <dialog id="myFeedbackModal" class="jmc-modal-dialog" aria-labelledby="myFeedbackTitle">
+    <div class="modal-card jmc-glass-elevated">
+      <div class="modal-head">
+        <div>
+          <h3 id="myFeedbackTitle" class="modal-title emerald-text">💬 My Feedback Only (Private)</h3>
+          <p class="modal-sub">Shows <strong>only feedback submitted from this browser</strong> — never other students' or staff feedback.</p>
+        </div>
+        <button type="button" class="icon-btn-sm jmc-glass-card" data-close-modal="myFeedbackModal" aria-label="Close">✕</button>
+      </div>
+      <div id="myFeedbackList" class="modal-scroll-list jmc-scroll"></div>
+    </div>
+  </dialog>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 3: PIN-LOCKED ADMIN DASHBOARD                                   -->
+  <!-- ===================================================================== -->
+  <dialog id="adminModal" class="jmc-modal-dialog jmc-modal-wide" aria-labelledby="adminModalTitle">
+    <div class="modal-card jmc-glass-elevated">
+      <div class="modal-head">
+        <div>
+          <h3 id="adminModalTitle" class="modal-title gold-text">🔒 JMC Admin Console</h3>
+          <p class="modal-sub">All-user feedback triage, circular PDF upload, auto-learned review &amp; index sync.</p>
+        </div>
+        <button type="button" class="icon-btn-sm jmc-glass-card" data-close-modal="adminModal" aria-label="Close">✕</button>
+      </div>
+
+      <!-- Admin PIN Lock Screen -->
+      <form id="adminPinForm" class="modal-form">
+        <label for="adminPinInput" class="field-label">Enter Admin PIN</label>
+        <input id="adminPinInput" type="password" inputmode="numeric" autocomplete="off"
+               placeholder="Enter Admin PIN…" class="field-input" required />
+        <p id="adminPinError" class="error-banner hidden"></p>
+        <div class="modal-actions">
+          <button type="button" class="btn-ghost jmc-glass-card" data-close-modal="adminModal">Close</button>
+          <button type="submit" class="btn-emerald">Unlock Admin</button>
+        </div>
+      </form>
+
+      <!-- Admin Dashboard (Revealed ONLY after PIN verification) -->
+      <div id="adminDashboardBody" class="admin-body hidden">
+        <div id="adminKpiRow" class="admin-kpi-grid"></div>
+
+        <div class="admin-tabs" role="tablist">
+          <button type="button" class="admin-tab is-active" data-admin-tab="feedback">📬 Feedback Queue</button>
+          <button type="button" class="admin-tab" data-admin-tab="upload">📤 Upload &amp; Sync</button>
+          <button type="button" class="admin-tab" data-admin-tab="learned">🧠 Auto-Learned</button>
+        </div>
+
+        <div id="adminTabFeedback" class="admin-tab-panel modal-scroll-list jmc-scroll"></div>
+
+        <div id="adminTabUpload" class="admin-tab-panel hidden">
+          <form id="adminUploadForm" class="admin-upload-box jmc-glass-card">
+            <label for="adminFileInput" class="field-label">Upload Official Circular / Syllabus / Notice (PDF, DOCX, TXT, Image)</label>
+            <input id="adminFileInput" type="file" accept=".pdf,.docx,.txt,.md,.jpg,.jpeg,.png,.webp" class="field-file" required />
+            <div class="modal-actions-spread">
+              <button type="submit" id="adminUploadBtn" class="btn-emerald">📤 Upload &amp; Live Index</button>
+              <button type="button" id="adminSyncBtn" class="btn-ghost jmc-glass-card">🔄 Rebuild Full Local Index</button>
+            </div>
+            <p id="adminUploadStatus" class="status-note hidden"></p>
+          </form>
+        </div>
+
+        <div id="adminTabLearned" class="admin-tab-panel modal-scroll-list jmc-scroll hidden"></div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Live Floating Toast -->
+  <div id="toastEl" class="jmc-toast" role="status" aria-live="polite">
+    <span id="toastText"></span>
+  </div>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

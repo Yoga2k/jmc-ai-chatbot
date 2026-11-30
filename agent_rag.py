@@ -258,13 +258,15 @@ class JMCAgenticRAG:
             f"{upcoming_block}"
         )
 
-        # Extra calendar lookup if student asks about a specific month or festival/holiday/deadline
+        # Extra calendar lookup if user asks about a specific month, weekly day orders, or festival/holiday/deadline
         mentioned_months = [m for m in MONTH_NAMES if m in low_rq]
-        if mentioned_months or any(k in low_rq for k in ("holiday", "christmas", "diwali", "reopen", "last date", "working day", "saturday", "sunday", "cia", "exam date")):
+        if mentioned_months or any(k in low_rq for k in ("holiday", "christmas", "diwali", "reopen", "last date", "working day", "day order", "weekly", "this week", "saturday", "sunday", "cia", "exam date")):
             cal_rows = []
             if mentioned_months:
                 for m in mentioned_months[:2]:
                     cal_rows.extend(structured_db.query_calendar(month=m))
+            elif any(k in low_rq for k in ("day order", "weekly", "this week")) and upcoming_cal:
+                cal_rows.extend(upcoming_cal)
             else:
                 for kw in ("Holiday", "Fees", "CIA", "Reopens"):
                     if kw.lower() in low_rq or "last date" in low_rq or "holiday" in low_rq:
@@ -369,21 +371,21 @@ class JMCAgenticRAG:
 
         full_context = "\n\n---\n\n".join(context_blocks) if context_blocks else "(No matching local context.)"
 
-        system_instruction = f"""You are the official AI Student Assistant for {config.COLLEGE_NAME}.
+        system_instruction = f"""You are the official AI Assistant for all Students and Staff of {config.COLLEGE_NAME} (covering all UG/PG/Research programmes across Aided Shift-I and Self-Financing Shift-II, academic calendar & day orders, syllabi, scholarships, and staff/office contacts).
 
 LIVE DATE & TIME CONTEXT:
 {live_clock_block}
 
 STRICT GROUNDING RULES:
 1. Answer directly and accurately ONLY from facts present in `JMC Knowledge Context` or `LIVE DATE & TIME CONTEXT`.
-2. For time-relative questions ("today", "tomorrow", "next sunday", "Dec 5 saturday", "ippo open-aa"), check the exact dates in `LIVE DATE & TIME CONTEXT` and the 2026-2027 calendar rows!
+2. For time-relative questions ("today", "tomorrow", "this week", "weekly day orders", "next sunday", "Dec 5 saturday", "ippo open-aa"), check the exact dates in `LIVE DATE & TIME CONTEXT` and the 2026-2027 calendar rows!
 3. NEVER fabricate fee amounts, specific dates, faculty names, passwords, or rules not present in the provided context.
-4. CLEAN STUDENT-FACING TONE: NEVER mention internal file names (like `admissions_and_scholarships.md`) or placeholder tags like `[UPDATE HERE]` in your reply.
+4. CLEAN USER-FACING TONE: NEVER mention internal file names (like `admissions_and_scholarships.md`) or placeholder tags like `[UPDATE HERE]` in your reply.
 5. If the exact detail asked is NOT present in the provided context:
    - Politely say that this exact detail is not yet available in the college database.
    - Share official JMC contact ({config.COLLEGE_PHONE}, {config.COLLEGE_EMAIL}, {config.COLLEGE_WEBSITE}).
    - Append the exact marker `{UNANSWERED_TAG}` at the very end of your response.
-6. LANGUAGE MATCHING: The student's language is **{detected_lang}**. Reply warmly, concisely, and clearly in **{detected_lang}** (natural Tamil, Tanglish, or English—keeping official degree names, ₹ fee amounts, course codes, dates, and contacts exact).
+6. LANGUAGE MATCHING: The user's language is **{detected_lang}**. Reply warmly, concisely, and clearly in **{detected_lang}** (natural Tamil, Tanglish, or English—keeping official degree names, ₹ fee amounts, course codes, dates, and contacts exact).
 """
 
         history_snippet = ""
@@ -616,3 +618,47 @@ STRICT GROUNDING RULES:
             latency_ms=latency_ms,
             query_log_id=log_id,
         )
+
+    def simplify_answer(self, question: str, answer: str, api_key: str = "") -> str:
+        """Create a crisp 3-5 bullet Tanglish summary preserving exact fees, dates, codes, and numbers."""
+        key = config.get_api_key(api_key)
+        if not key:
+            raise ValueError("GEMINI_API_KEY is missing.")
+        prompt = (
+            "Rewrite the following Jamal Mohamed College assistant reply into a super crisp, friendly "
+            "Tanglish (Tamil written in English letters) summary in 3-5 short lines or bullet points.\n"
+            "STRICT RULES:\n"
+            "- Keep EVERY exact number, ₹ fee amount, course code, intercom number, and date unchanged.\n"
+            "- Never invent new facts not present in the original reply.\n\n"
+            f"Original Question: {question[:300]}\n\n"
+            f"Original Answer:\n{answer[:2400]}\n\n"
+            "Short Tanglish Summary:"
+        )
+        cfg_fast = types.GenerateContentConfig(
+            temperature=0.15,
+            thinking_config=types.ThinkingConfig(thinking_level="MINIMAL"),
+        )
+        cfg_plain = types.GenerateContentConfig(temperature=0.15)
+        last_exc: Exception | None = None
+        for cand_model in _model_candidates(config.GEMINI_FAST_MODEL):
+            for cfg in (cfg_fast, cfg_plain):
+                try:
+                    client = _make_client(key)
+                    resp = client.models.generate_content(
+                        model=cand_model,
+                        contents=prompt,
+                        config=cfg,
+                    )
+                    out = (resp.text or "").strip()
+                    if out:
+                        return out
+                except Exception as exc:  # noqa: BLE001
+                    last_exc = exc
+                    if cfg is cfg_fast and ("400" in str(exc) or "INVALID_ARGUMENT" in str(exc)):
+                        continue
+                    if _is_fallback_error(exc):
+                        break
+                    raise
+        if last_exc:
+            raise last_exc
+        return answer

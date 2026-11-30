@@ -1,6 +1,8 @@
-# Cross-platform Linux/Render requirements for JMC AI Student Assistant
+# Cross-platform Linux/Render requirements for JMC AI Assistant v2 (FastAPI + Glassmorphism UI)
+fastapi>=0.115.0
+uvicorn>=0.32.0
+python-multipart>=0.0.12
 google-genai>=2.0.0
-streamlit>=1.45.0
 pypdf>=5.0.0
 pymupdf>=1.25.0
 pdfplumber>=0.11.0
@@ -11,5 +13,4 @@ faiss-cpu>=1.9.0
 beautifulsoup4>=4.12.0
 requests>=2.32.0
 Pillow>=10.0.0
-pandas>=2.2.0
 ddgs>=9.0.0
