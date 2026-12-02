@@ -19,7 +19,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 import config
 import document_loader
 import ingest
+import smart_ingestor
 import structured_db
 from agent_rag import JMCAgenticRAG
 
@@ -46,10 +47,55 @@ def _get_rag() -> JMCAgenticRAG:
     return rag_engine
 
 
+def _sync_unindexed_data_files(rag: JMCAgenticRAG, enable_vision_ocr: bool = True) -> dict[str, int]:
+    """Incrementally index any files in data/ (e.g. pushed via GitHub or uploaded) not yet in manifest."""
+    known_hashes = dict(rag.store.manifest.get("file_hashes") or {})
+    known_digest_set = {v for v in known_hashes.values() if v and v not in ("auto_learned", "incremental")}
+
+    new_chunks: list[document_loader.DocumentChunk] = []
+    new_hash_map: dict[str, str] = {}
+    new_files_count = 0
+
+    for fpath in document_loader.discover_data_files(config.DATA_DIR):
+        rel = fpath.relative_to(config.DATA_DIR).as_posix()
+        try:
+            fhash = document_loader.compute_file_hash(fpath)
+        except Exception:  # noqa: BLE001
+            continue
+        if known_hashes.get(rel) == fhash or fhash in known_digest_set:
+            continue
+        try:
+            chunks = document_loader.load_file_chunks(
+                fpath,
+                base_dir=config.DATA_DIR,
+                api_key=config.get_api_key(),
+                enable_vision_ocr=enable_vision_ocr,
+            )
+            if chunks:
+                new_chunks.extend(chunks)
+                new_hash_map[rel] = fhash
+                known_digest_set.add(fhash)
+                new_files_count += 1
+        except Exception:  # noqa: BLE001
+            continue
+
+    added = 0
+    if new_chunks:
+        with _rag_lock:
+            added = rag.store.add_chunks_incremental(
+                new_chunks,
+                api_key=config.get_api_key(),
+                file_hash_map=new_hash_map,
+            )
+    return {"new_files": new_files_count, "chunks_added": added}
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     structured_db.init_db()
-    _get_rag()
+    rag = _get_rag()
+    # Non-blocking background sync so any newly Git-committed files in data/ auto-index on Render boot!
+    threading.Thread(target=_sync_unindexed_data_files, args=(rag, True), daemon=True).start()
     yield
 
 
@@ -305,10 +351,12 @@ async def admin_dashboard() -> dict[str, Any]:
     summary = structured_db.get_analytics_summary()
     all_fb = structured_db.get_all_feedback(limit=120)
     auto_learned = structured_db.get_auto_learned_entries()
+    uploaded_docs = structured_db.get_uploaded_documents(limit=50)
     return {
         "summary": summary,
         "feedback": all_fb,
         "auto_learned": auto_learned,
+        "uploaded_documents": uploaded_docs,
         "chunks_count": len(rag.store.chunks),
     }
 
@@ -322,8 +370,11 @@ async def admin_patch_feedback(feedback_id: int, req: FeedbackStatusPatch) -> di
 
 
 @app.post("/api/admin/upload", dependencies=[Depends(require_admin)])
-async def admin_upload_document(file: UploadFile = File(...)) -> dict[str, Any]:
-    """Upload a circular/PDF/DOCX/image and incrementally index it into live FAISS."""
+async def admin_upload_document(
+    file: UploadFile = File(...),
+    hint: str = Form(default=""),
+) -> dict[str, Any]:
+    """Read, AI-classify (using optional 1-2 line Admin hint), route & live-index any uploaded file."""
     raw_name = Path(file.filename or "upload.txt").name
     ext = Path(raw_name).suffix.lower()
     if ext not in ALLOWED_UPLOAD_EXTS:
@@ -333,44 +384,41 @@ async def admin_upload_document(file: UploadFile = File(...)) -> dict[str, Any]:
         )
 
     safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(raw_name).stem).strip("._") or "notice"
-    dest = config.UPLOADS_DIR / f"{safe_stem}{ext}"
+    temp_dest = config.UPLOADS_DIR / f"{safe_stem}{ext}"
     data = await file.read()
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="File exceeds 15 MB limit.")
     if not data:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(data)
+    temp_dest.parent.mkdir(parents=True, exist_ok=True)
+    temp_dest.write_bytes(data)
 
+    clean_hint = (hint or "").strip()[:300]
     rag = _get_rag()
 
-    def _index_file() -> tuple[int, int]:
-        chunks = document_loader.load_file_chunks(
-            dest,
-            base_dir=config.DATA_DIR,
-            api_key=config.get_api_key(),
-        )
-        if not chunks:
-            return 0, 0
-        added = rag.store.add_chunks_incremental(chunks, api_key=config.get_api_key())
-        return len(chunks), added
+    def _run_smart_ingest() -> dict[str, Any]:
+        with _rag_lock:
+            return smart_ingestor.smart_ingest_uploaded_file(
+                temp_file=temp_dest,
+                original_filename=raw_name,
+                store=rag.store,
+                api_key=config.get_api_key(),
+                user_hint=clean_hint,
+            )
 
     try:
-        extracted_chunks, added_chunks = await asyncio.to_thread(_index_file)
+        report = await asyncio.to_thread(_run_smart_ingest)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(
             status_code=500,
-            detail=f"Failed to index '{dest.name}': {type(exc).__name__}: {exc}",
+            detail=f"Smart upload failed for '{raw_name}': {type(exc).__name__}: {exc}",
         ) from exc
 
-    return {
-        "ok": True,
-        "filename": dest.name,
-        "chunks_extracted": extracted_chunks,
-        "chunks_added": added_chunks,
-        "total_chunks": len(rag.store.chunks),
-    }
+    if not report.get("ok"):
+        raise HTTPException(status_code=422, detail=report.get("error", "Could not extract text from file."))
+
+    return report
 
 
 @app.post("/api/admin/sync", dependencies=[Depends(require_admin)])
@@ -384,7 +432,7 @@ async def admin_sync_index() -> dict[str, Any]:
             p for p in config.DATA_DIR.rglob("*.pdf")
             if p.parent.resolve() != config.UPLOADS_DIR.resolve()
         ]
-        if len(raw_pdfs) >= 10:
+        if len(raw_pdfs) >= 100:
             report = ingest.run_ingestion(
                 enable_vision_ocr=False,
                 local_vectors=True,
@@ -392,28 +440,15 @@ async def admin_sync_index() -> dict[str, Any]:
             rag.reload_index()
             return {"mode": "full_local_rebuild", "report": report}
 
-        # Cloud/Render safe mode: sync structured CSVs + incrementally index uploads/ & auto_learned/
-        # without wiping the pre-built 3,600+ PDF chunks in storage/!
+        # Cloud/Render safe mode: sync structured CSVs + incrementally index ALL unindexed files in data/
+        # (timetables, library PDFs, uploads/, auto_learned/) without wiping pre-built PDF chunks in storage/!
         sqlite_counts = structured_db.sync_structured_csvs()
-        added_total = 0
-        for folder in (config.UPLOADS_DIR, config.AUTO_LEARNED_DIR):
-            if not folder.exists():
-                continue
-            for fpath in sorted(folder.rglob("*")):
-                if fpath.is_file() and fpath.suffix.lower() in document_loader.SUPPORTED_EXTENSIONS:
-                    chunks = document_loader.load_file_chunks(
-                        fpath,
-                        base_dir=config.DATA_DIR,
-                        api_key=config.get_api_key(),
-                    )
-                    if chunks:
-                        added_total += rag.store.add_chunks_incremental(
-                            chunks, api_key=config.get_api_key()
-                        )
+        inc_report = _sync_unindexed_data_files(rag, enable_vision_ocr=True)
         return {
             "mode": "cloud_incremental_safe_sync",
             "sqlite_counts": sqlite_counts,
-            "incremental_chunks_added": added_total,
+            "new_files_indexed": inc_report["new_files"],
+            "incremental_chunks_added": inc_report["chunks_added"],
         }
 
     try:

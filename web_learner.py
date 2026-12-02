@@ -10,6 +10,7 @@ When a student asks a question not yet covered in local `data/`:
 from __future__ import annotations
 
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -33,8 +34,8 @@ def _slugify(text: str, max_len: int = 48) -> str:
     return slug[:max_len] or "jmc_info"
 
 
-def search_web_for_jmc(query: str, max_results: int = 5) -> list[dict[str, str]]:
-    """Search the web for JMC-specific information using free ddgs backends (lite -> yahoo -> bing)."""
+def search_web_for_jmc(query: str, max_results: int = 3) -> list[dict[str, str]]:
+    """Fast web search for JMC-specific information using free ddgs backends with tight timeout."""
     from ddgs import DDGS
 
     clean_q = query.strip()
@@ -45,9 +46,12 @@ def search_web_for_jmc(query: str, max_results: int = 5) -> list[dict[str, str]]
         scoped_query = clean_q
 
     results: list[dict[str, str]] = []
+    deadline = time.perf_counter() + 5.5
     for backend in SEARCH_BACKENDS:
+        if time.perf_counter() > deadline:
+            break
         try:
-            raw = list(DDGS(timeout=10).text(scoped_query, max_results=max_results, backend=backend))
+            raw = list(DDGS(timeout=4).text(scoped_query, max_results=max_results, backend=backend))
             if raw:
                 for item in raw:
                     href = str(item.get("href") or "").strip()
@@ -65,20 +69,20 @@ def search_web_for_jmc(query: str, max_results: int = 5) -> list[dict[str, str]]
     return results[:max_results]
 
 
-def _fetch_page_excerpt(url: str, max_chars: int = 2400) -> str:
-    """Politely fetch readable text from a web page (or first few pages of a jmc.edu PDF)."""
+def _fetch_page_excerpt(url: str, max_chars: int = 2000) -> str:
+    """Politely fetch readable text from a web page (or first few pages of a jmc.edu PDF) with fast timeout."""
     try:
-        resp = requests.get(url, headers=HEADERS, timeout=10)
+        resp = requests.get(url, headers=HEADERS, timeout=4.5)
         if resp.status_code != 200:
             return ""
         ctype = resp.headers.get("Content-Type", "").lower()
 
-        if ("pdf" in ctype or url.lower().endswith(".pdf")) and len(resp.content) <= 8 * 1024 * 1024:
+        if ("pdf" in ctype or url.lower().endswith(".pdf")) and len(resp.content) <= 5 * 1024 * 1024:
             import pymupdf
 
             doc = pymupdf.open(stream=resp.content, filetype="pdf")
             try:
-                parts = [(doc[i].get_text("text") or "").strip() for i in range(min(4, len(doc)))]
+                parts = [(doc[i].get_text("text") or "").strip() for i in range(min(3, len(doc)))]
                 return "\n".join(p for p in parts if p)[:max_chars]
             finally:
                 doc.close()
@@ -97,8 +101,9 @@ def _fetch_page_excerpt(url: str, max_chars: int = 2400) -> str:
         return ""
 
 
-def gather_web_evidence(query: str, max_results: int = 5, max_fetch: int = 2) -> tuple[str, list[dict[str, str]]]:
-    """Search live web & fetch top pages, returning formatted evidence context and result metadata."""
+def gather_web_evidence(query: str, max_results: int = 3, max_fetch: int = 1) -> tuple[str, list[dict[str, str]]]:
+    """Search live web & fetch top page within a strict ~7s latency budget."""
+    t0 = time.perf_counter()
     hits = search_web_for_jmc(query, max_results=max_results)
     if not hits:
         return "", []
@@ -107,7 +112,7 @@ def gather_web_evidence(query: str, max_results: int = 5, max_fetch: int = 2) ->
     fetched = 0
     for idx, h in enumerate(hits, start=1):
         extra_text = ""
-        if fetched < max_fetch:
+        if fetched < max_fetch and (time.perf_counter() - t0) < 6.0:
             extra_text = _fetch_page_excerpt(h["href"])
             if extra_text:
                 fetched += 1

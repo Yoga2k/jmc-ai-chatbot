@@ -282,14 +282,18 @@
 
         <div id="adminTabUpload" class="admin-tab-panel hidden">
           <form id="adminUploadForm" class="admin-upload-box jmc-glass-card">
-            <label for="adminFileInput" class="field-label">Upload Official Circular / Syllabus / Notice (PDF, DOCX, TXT, CSV, Image)</label>
+            <label for="adminFileInput" class="field-label">Smart AI Upload — PDF, DOCX, TXT, CSV, or Notice Photo (Auto-detects Fees / Syllabus / Timetable / New Topic!)</label>
             <input id="adminFileInput" type="file" accept=".pdf,.docx,.txt,.md,.csv,.jpg,.jpeg,.png,.webp" class="field-file" required />
+            <label for="adminHintInput" class="field-label">Optional Hint (1–2 lines — easy for AI to understand)</label>
+            <textarea id="adminHintInput" rows="2" maxlength="240" class="field-input" style="resize:vertical;min-height:54px;"
+                      placeholder="e.g., B.Sc CS Aided Even Sem Timetable · or MCA 2026–27 Revised Fees · or Staff Profile (leave blank for full auto-detect)"></textarea>
             <div class="modal-actions-spread">
-              <button type="submit" id="adminUploadBtn" class="btn-emerald">📤 Upload &amp; Live Index</button>
-              <button type="button" id="adminSyncBtn" class="btn-ghost jmc-glass-card">🔄 Rebuild Full Local Index</button>
+              <button type="submit" id="adminUploadBtn" class="btn-emerald">🧠 Analyze, Classify &amp; Auto-Add</button>
+              <button type="button" id="adminSyncBtn" class="btn-ghost jmc-glass-card">🔄 Sync New Data Files</button>
             </div>
-            <p id="adminUploadStatus" class="status-note hidden"></p>
+            <div id="adminUploadStatus" class="status-note hidden"></div>
           </form>
+          <div id="adminUploadedList" class="modal-scroll-list jmc-scroll" style="margin-top:10px;max-height:220px;"></div>
         </div>
 
         <div id="adminTabLearned" class="admin-tab-panel modal-scroll-list jmc-scroll hidden"></div>

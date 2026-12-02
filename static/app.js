@@ -764,7 +764,7 @@
 
   function renderAdminDashboard() {
     if (!state.adminData) return;
-    const { summary, feedback, auto_learned, chunks_count } = state.adminData;
+    const { summary, feedback, auto_learned, uploaded_documents, chunks_count } = state.adminData;
     const totalVotes = (summary.thumbs_up || 0) + (summary.thumbs_down || 0);
     const satPct = totalVotes > 0 ? Math.round((summary.thumbs_up / totalVotes) * 100) : 100;
     const openFixes = (feedback || []).filter((f) => f.rating === 'down' && f.status !== 'resolved').length;
@@ -775,6 +775,31 @@
       <div class="kpi-card"><div class="kpi-label">Open Fixes</div><div class="kpi-val" style="color:#fde68a">${openFixes}</div></div>
       <div class="kpi-card"><div class="kpi-label">FAISS Chunks</div><div class="kpi-val">${chunks_count}</div></div>
     `;
+
+    // Smart Uploaded Documents History
+    const upList = document.getElementById('adminUploadedList');
+    if (upList) {
+      const docs = uploaded_documents || [];
+      if (!docs.length) {
+        upList.innerHTML = `<div class="empty-state-box" style="padding:14px;">No smart-uploaded files logged yet. Upload any PDF, TXT, DOCX, CSV, or image above!</div>`;
+      } else {
+        upList.innerHTML = docs.map((d) => `
+          <div class="fb-card">
+            <div class="fb-card-head">
+              <p class="fb-card-q">${escapeHtml(d.title || d.filename)}</p>
+              <span class="fb-card-time">${escapeHtml(formatShortTime(d.created_at))}</span>
+            </div>
+            <div class="fb-tag-row">
+              <span class="fb-tag fb-tag-up">${d.doc_type === 'custom' ? '🆕 ' : '📂 '}${escapeHtml(d.type_label || d.doc_type)}</span>
+              <span class="fb-tag">+${d.chunks_added} FAISS</span>
+              ${d.sqlite_rows_added > 0 ? `<span class="fb-tag">+${d.sqlite_rows_added} SQLite (${escapeHtml(d.sqlite_table)})</span>` : ''}
+            </div>
+            ${d.summary ? `<p class="fb-note-box">${escapeHtml(d.summary)}</p>` : ''}
+            <div class="fb-status-row"><span style="color:#94a3b8">${escapeHtml(d.saved_path)}</span></div>
+          </div>
+        `).join('');
+      }
+    }
 
     // Feedback Queue Tab
     const fbContainer = document.getElementById('adminTabFeedback');
@@ -929,18 +954,21 @@
     }
   });
 
-  // Admin Upload Document
+  // Admin Smart AI Upload Document
   document.getElementById('adminUploadForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fileInput = document.getElementById('adminFileInput');
+    const hintInput = document.getElementById('adminHintInput');
     const statusEl = document.getElementById('adminUploadStatus');
     const btn = document.getElementById('adminUploadBtn');
     if (!fileInput.files || !fileInput.files[0]) return;
 
     const formData = new FormData();
     formData.append('file', fileInput.files[0]);
+    const hintText = hintInput ? hintInput.value.trim() : '';
+    if (hintText) formData.append('hint', hintText);
     btn.disabled = true;
-    statusEl.textContent = '⏳ Uploading and indexing into live FAISS…';
+    statusEl.textContent = '🧠 Reading content, classifying document type & auto-indexing…';
     statusEl.classList.remove('hidden');
 
     try {
@@ -957,11 +985,32 @@
         throw new Error(rawText.slice(0, 140) || `Server error (HTTP ${res.status})`);
       }
       if (!res.ok) throw new Error(data.detail || `Upload failed (HTTP ${res.status})`);
-      const note = data.chunks_added > 0
-        ? `✅ Indexed "${data.filename}" (+${data.chunks_added} new chunks · Total: ${data.total_chunks})`
-        : `✅ "${data.filename}" processed (${data.chunks_extracted || 0} chunks — already indexed · Total: ${data.total_chunks})`;
-      statusEl.textContent = note;
+
+      const badge = data.is_new_type ? `🆕 New Type: ${data.type_label}` : `📂 Detected: ${data.type_label}`;
+      const sqlLine = data.sqlite_rows_added > 0
+        ? `<div><strong>SQLite Auto-Updated:</strong> +${data.sqlite_rows_added} rows into <code>${escapeHtml(data.sqlite_table)}</code></div>`
+        : '';
+      const hintLine = data.hint
+        ? `<div><strong>Admin Hint Used:</strong> ${escapeHtml(data.hint)}</div>`
+        : '';
+      const kws = (data.keywords || []).slice(0, 8).map((k) => `<span class="fb-tag">${escapeHtml(k)}</span>`).join('');
+      statusEl.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:5px;">
+          <div style="font-weight:800;color:#6ee7b7;">✅ Smart Analysis &amp; Auto-Add Complete!</div>
+          <div class="fb-tag-row">
+            <span class="fb-tag fb-tag-up">${escapeHtml(badge)}</span>
+            <span class="fb-tag">+${data.chunks_added} FAISS chunks (Total ${data.total_chunks})</span>
+          </div>
+          <div><strong>Title:</strong> ${escapeHtml(data.title || data.filename)} · <strong>Scope:</strong> ${escapeHtml(data.department || 'All')}</div>
+          ${hintLine}
+          ${data.summary ? `<div><strong>Summary:</strong> ${escapeHtml(data.summary)}</div>` : ''}
+          ${sqlLine}
+          <div><strong>Routed To:</strong> <code>${escapeHtml(data.saved_path)}</code></div>
+          ${kws ? `<div class="fb-tag-row">${kws}</div>` : ''}
+        </div>
+      `;
       fileInput.value = '';
+      if (hintInput) hintInput.value = '';
       await loadAdminDashboard();
     } catch (err) {
       statusEl.textContent = `❌ ${err.message}`;

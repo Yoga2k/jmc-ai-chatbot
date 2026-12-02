@@ -129,6 +129,22 @@ def init_db(db_path: Path | None = None) -> None:
                 source_urls TEXT DEFAULT '',
                 summary_preview TEXT DEFAULT ''
             );
+
+            CREATE TABLE IF NOT EXISTS uploaded_documents (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                saved_path TEXT NOT NULL,
+                doc_type TEXT NOT NULL,
+                type_label TEXT DEFAULT '',
+                title TEXT DEFAULT '',
+                department TEXT DEFAULT '',
+                summary TEXT DEFAULT '',
+                keywords TEXT DEFAULT '',
+                chunks_added INTEGER NOT NULL DEFAULT 0,
+                sqlite_table TEXT DEFAULT '',
+                sqlite_rows_added INTEGER NOT NULL DEFAULT 0
+            );
             """
         )
 
@@ -717,6 +733,291 @@ def delete_auto_learned_entry(entry_id: int, db_path: Path | None = None) -> str
         rel_file = str(row["saved_file"])
         conn.execute("DELETE FROM auto_learned WHERE id = ?", (entry_id,))
         return rel_file
+
+
+# ---------------------------------------------------------------------------
+# Smart Upload Tracking & Automatic Structured SQLite Upserts
+# ---------------------------------------------------------------------------
+
+def upsert_smart_rows(
+    doc_type: str,
+    rows: list[dict[str, Any]],
+    source_name: str = "",
+    db_path: Path | None = None,
+) -> tuple[str, int]:
+    """Safely upsert AI-extracted structured rows into the matching SQLite table.
+
+    Returns (table_name, rows_affected).
+    """
+    if not rows or not isinstance(rows, list):
+        return "", 0
+
+    init_db(db_path)
+    dtype = (doc_type or "").strip().lower()
+    affected = 0
+
+    with _connect(db_path) as conn:
+        if dtype == "fees":
+            for r in rows:
+                course = str(r.get("course_name") or r.get("course") or "").strip()
+                if not course:
+                    continue
+                level = str(r.get("level") or ("PG" if any(k in course.upper() for k in ("M.", "MCA", "MBA", "MSW")) else "UG")).strip()
+                stream = str(r.get("stream") or "General").strip()
+                f25 = str(r.get("fee_2025_26") or "").strip()
+                f26 = str(r.get("fee_2026_27") or r.get("fee") or "").strip()
+                notes = str(r.get("notes") or f"Auto-ingested from {source_name}").strip()
+                if not (f25 or f26):
+                    continue
+                existing = conn.execute(
+                    "SELECT id FROM fees WHERE LOWER(course_name) = LOWER(?) AND LOWER(stream) = LOWER(?)",
+                    (course, stream),
+                ).fetchone()
+                if existing:
+                    conn.execute(
+                        """
+                        UPDATE fees
+                        SET level = COALESCE(NULLIF(?, ''), level),
+                            fee_2025_26 = COALESCE(NULLIF(?, ''), fee_2025_26),
+                            fee_2026_27 = COALESCE(NULLIF(?, ''), fee_2026_27),
+                            notes = ?
+                        WHERE id = ?
+                        """,
+                        (level, f25, f26, notes, existing["id"]),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO fees (course_name, level, stream, fee_2025_26, fee_2026_27, notes) VALUES (?, ?, ?, ?, ?, ?)",
+                        (course, level, stream, f25, f26, notes),
+                    )
+                affected += 1
+            return ("fees" if affected else ""), affected
+
+        if dtype == "scholarships":
+            for r in rows:
+                name = str(r.get("scholarship_name") or r.get("name") or "").strip()
+                if not name:
+                    continue
+                cat = str(r.get("category") or "All Categories").strip()
+                elig = str(r.get("eligible_stream") or "All Students").strip()
+                prov = str(r.get("provider") or "JMC / Government").strip()
+                details = str(r.get("details") or "").strip()
+                existing = conn.execute(
+                    "SELECT id FROM scholarships WHERE LOWER(scholarship_name) = LOWER(?)",
+                    (name,),
+                ).fetchone()
+                if existing:
+                    conn.execute(
+                        "UPDATE scholarships SET category=?, eligible_stream=?, provider=?, details=? WHERE id=?",
+                        (cat, elig, prov, details, existing["id"]),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO scholarships (scholarship_name, category, eligible_stream, provider, details) VALUES (?, ?, ?, ?, ?)",
+                        (name, cat, elig, prov, details),
+                    )
+                affected += 1
+            return ("scholarships" if affected else ""), affected
+
+        if dtype == "contacts":
+            for r in rows:
+                unit = str(r.get("office_or_unit") or r.get("name") or "").strip()
+                if not unit:
+                    continue
+                phone = str(r.get("phone") or "").strip()
+                email = str(r.get("email") or "").strip()
+                loc = str(r.get("location_or_url") or "").strip()
+                notes = str(r.get("notes") or f"From {source_name}").strip()
+                if not (phone or email or loc):
+                    continue
+                existing = conn.execute(
+                    "SELECT id FROM contacts WHERE LOWER(office_or_unit) = LOWER(?)",
+                    (unit,),
+                ).fetchone()
+                if existing:
+                    conn.execute(
+                        "UPDATE contacts SET phone=COALESCE(NULLIF(?,''),phone), email=COALESCE(NULLIF(?,''),email), location_or_url=COALESCE(NULLIF(?,''),location_or_url), notes=? WHERE id=?",
+                        (phone, email, loc, notes, existing["id"]),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO contacts (office_or_unit, phone, email, location_or_url, notes) VALUES (?, ?, ?, ?, ?)",
+                        (unit, phone, email, loc, notes),
+                    )
+                affected += 1
+            return ("contacts" if affected else ""), affected
+
+        if dtype == "syllabus":
+            for r in rows:
+                prog = str(r.get("programme") or "").strip()
+                code = str(r.get("course_code") or "").strip()
+                title = str(r.get("course_title") or "").strip()
+                sem = str(r.get("semester") or "").strip()
+                if not (prog and code and title):
+                    continue
+                exists = conn.execute(
+                    "SELECT id FROM syllabus_subjects WHERE LOWER(programme) = LOWER(?) AND LOWER(course_code) = LOWER(?)",
+                    (prog, code),
+                ).fetchone()
+                if not exists:
+                    conn.execute(
+                        "INSERT INTO syllabus_subjects (programme, semester, course_code, course_title, source_pdf, page) VALUES (?, ?, ?, ?, ?, ?)",
+                        (prog, sem, code, title, source_name, str(r.get("page") or "1")),
+                    )
+                    affected += 1
+            return ("syllabus_subjects" if affected else ""), affected
+
+        if dtype == "bus_routes":
+            for r in rows:
+                rno = str(r.get("route_no") or "").strip()
+                rname = str(r.get("route_name") or "").strip()
+                if not (rno or rname):
+                    continue
+                rno = rno or rname[:20]
+                stops = str(r.get("major_stops") or "").strip()
+                dep = str(r.get("departure_time") or "").strip()
+                shift = str(r.get("shift_covered") or "Shift-I & II").strip()
+                notes = str(r.get("notes") or f"From {source_name}").strip()
+                existing = conn.execute(
+                    "SELECT id FROM bus_routes WHERE LOWER(route_no) = LOWER(?)",
+                    (rno,),
+                ).fetchone()
+                if existing:
+                    conn.execute(
+                        "UPDATE bus_routes SET route_name=?, major_stops=?, departure_time=?, shift_covered=?, notes=? WHERE id=?",
+                        (rname, stops, dep, shift, notes, existing["id"]),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO bus_routes (route_no, route_name, major_stops, departure_time, shift_covered, notes) VALUES (?, ?, ?, ?, ?, ?)",
+                        (rno, rname, stops, dep, shift, notes),
+                    )
+                affected += 1
+            return ("bus_routes" if affected else ""), affected
+
+        if dtype == "programmes":
+            for r in rows:
+                pname = str(r.get("programme_name") or "").strip()
+                if not pname:
+                    continue
+                lvl = str(r.get("level") or "UG").strip()
+                strm = str(r.get("stream") or "Self-Financing").strip()
+                shft = str(r.get("shift") or "Shift-I").strip()
+                gen = str(r.get("gender") or "Both").strip()
+                dept = str(r.get("department") or pname).strip()
+                notes = str(r.get("notes") or f"From {source_name}").strip()
+                exists = conn.execute(
+                    "SELECT id FROM programmes WHERE LOWER(programme_name)=LOWER(?) AND LOWER(stream)=LOWER(?) AND LOWER(shift)=LOWER(?)",
+                    (pname, strm, shft),
+                ).fetchone()
+                if not exists:
+                    conn.execute(
+                        "INSERT INTO programmes (programme_name, level, stream, shift, gender, department, notes) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (pname, lvl, strm, shft, gen, dept, notes),
+                    )
+                    affected += 1
+            return ("programmes" if affected else ""), affected
+
+        if dtype == "calendar":
+            for r in rows:
+                iso = str(r.get("iso_date") or "").strip()
+                if not re.match(r"^\d{4}-\d{2}-\d{2}$", iso):
+                    continue
+                mlabel = str(r.get("month_label") or "").strip()
+                dow = str(r.get("day_of_week") or "").strip()
+                status = str(r.get("status") or "Event").strip()
+                wday = str(r.get("working_day") or "").strip()
+                part = str(r.get("particulars") or "").strip()
+                existing = conn.execute(
+                    "SELECT id FROM academic_calendar WHERE iso_date = ?",
+                    (iso,),
+                ).fetchone()
+                if existing:
+                    conn.execute(
+                        "UPDATE academic_calendar SET status=COALESCE(NULLIF(?,''),status), working_day=COALESCE(NULLIF(?,''),working_day), particulars=CASE WHEN particulars='' THEN ? ELSE particulars || ' | ' || ? END WHERE id=?",
+                        (status, wday, part, part, existing["id"]),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO academic_calendar (iso_date, month_label, day_of_week, status, working_day, particulars) VALUES (?, ?, ?, ?, ?, ?)",
+                        (iso, mlabel, dow, status, wday, part),
+                    )
+                affected += 1
+            return ("academic_calendar" if affected else ""), affected
+
+    return "", 0
+
+
+def record_uploaded_document(
+    filename: str,
+    saved_path: str,
+    doc_type: str,
+    type_label: str,
+    title: str,
+    department: str,
+    summary: str,
+    keywords: list[str],
+    chunks_added: int,
+    sqlite_table: str = "",
+    sqlite_rows_added: int = 0,
+    db_path: Path | None = None,
+) -> int:
+    """Persist metadata of a smart-analyzed uploaded document for Admin visibility."""
+    init_db(db_path)
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    kw_str = ", ".join(k.strip() for k in keywords if k and k.strip())
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO uploaded_documents
+                (created_at, filename, saved_path, doc_type, type_label, title, department, summary, keywords, chunks_added, sqlite_table, sqlite_rows_added)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                now,
+                filename[:200],
+                saved_path[:300],
+                doc_type[:60],
+                type_label[:120],
+                title[:240],
+                department[:160],
+                summary[:600],
+                kw_str[:400],
+                int(chunks_added),
+                sqlite_table[:60],
+                int(sqlite_rows_added),
+            ),
+        )
+        return int(cur.lastrowid)
+
+
+def get_uploaded_documents(limit: int = 60, db_path: Path | None = None) -> list[dict[str, Any]]:
+    """Return recent AI-classified uploaded documents for Admin dashboard."""
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT id, created_at, filename, saved_path, doc_type, type_label, title, department,
+                   summary, keywords, chunks_added, sqlite_table, sqlite_rows_added
+            FROM uploaded_documents
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_uploaded_document(doc_id: int, db_path: Path | None = None) -> str:
+    """Delete an uploaded_documents record and return its relative saved_path."""
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT saved_path FROM uploaded_documents WHERE id = ?", (doc_id,)).fetchone()
+        if not row:
+            return ""
+        rel = str(row["saved_path"])
+        conn.execute("DELETE FROM uploaded_documents WHERE id = ?", (doc_id,))
+        return rel
 
 
 def get_analytics_summary(db_path: Path | None = None) -> dict[str, Any]:

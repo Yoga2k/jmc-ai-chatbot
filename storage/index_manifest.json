@@ -1,6 +1,6 @@
 {
-  "built_at": "2026-11-29T16:36:53+00:00",
-  "files_indexed": 184,
+  "built_at": "2026-12-02T16:14:35+00:00",
+  "files_indexed": 195,
   "skipped_duplicates": [
     "campus/about/Code-of-conduct.pdf",
     "departments/arabic/B.A.Arabic-26-27.pdf",
@@ -31,7 +31,7 @@
     "uploads/ProgrameOutcome-Arabic.pdf",
     "web_synced/Anti-Ragging-Committee_Header.pdf"
   ],
-  "chunks_count": 3637,
+  "chunks_count": 3733,
   "ocr_chunks": 0,
   "has_embeddings": true,
   "vector_backend": "FAISS (IndexFlatIP) + BM25 Hybrid",
@@ -218,10 +218,21 @@
     "web_synced/jmc_web_admission.md": "7b472b2981397f47c97b93606ab7532d136367d629fa09c978440d4395853a4a",
     "web_synced/jmc_web_alumni.md": "a76f7c148c1a0dda4becb71d21788ad7b3cb63dc88908cd55d5f4d82023e46e2",
     "web_synced/jmc_web_courses.md": "e8fac8b8d03e4e595231ab58019480c8912942a92065dbed9a6816aed8aba209",
-    "auto_learned/20261129_213212_what_are_the_hostel_fees_per_year_at_jamal_moham.md": "auto_learned",
-    "auto_learned/20261129_214417_does_jamal_mohamed_college_offer_yoga_courses_or.md": "auto_learned",
-    "auto_learned/20261129_215739_m_sc_physics_course_fee_details_at_jamal_mohamed.md": "auto_learned",
-    "auto_learned/20261129_220652_when_are_the_semester_exams_at_jamal_mohamed_col.md": "auto_learned"
+    "auto_learned/20261129_213212_what_are_the_hostel_fees_per_year_at_jamal_moham.md": "421f88e94c64a78e26cf388c4f98c29b29cc2c894109b4998d982b2e2a3ae594",
+    "auto_learned/20261129_214417_does_jamal_mohamed_college_offer_yoga_courses_or.md": "e9f6f9e3d59a2f1979072b7a8405595afaff82f7b9833a7f35f74d22db5e0e45",
+    "auto_learned/20261129_215739_m_sc_physics_course_fee_details_at_jamal_mohamed.md": "ef1beeca1cd97d91118123833aa2eecddec7f3bfd586505797d49b0df14aaf74",
+    "auto_learned/20261129_220652_when_are_the_semester_exams_at_jamal_mohamed_col.md": "b3d1cd4a5bfc729a8c8fcca01cd84cf932122ec8fb01690f22ccc3f57aa4059c",
+    "academics/timetables/GT-EVEN-AIDED-2026-2027.pdf": "4a8b8f8512d0079f72af04533d09a8c7cdf9e7fb165fb4922a9c9c60fd92ebcf",
+    "academics/Best Autonomous Arts and Science College in Trichy Tamilnadu _ JMCn.pdf": "e56d04c3730aca62e04201ac2b0e4d0690c221b5ee57512f54c09a86e8a2feef",
+    "academics/Best Autonomous Arts and Science College in Trichy Tamilnadu _ JMC.pdf": "36ccc8374b180bcee5a20f258cd85515527b4b3325b609c61bbf61eb32df7590",
+    "academics/timetables/GT-EVEN-SF-MEN-2026-2027.pdf": "487997ff44cabf3f6484df26783783620d45d0db1b6bb73535a5c348fcc5b17f",
+    "academics/Best Autonomous Arts and Science College in Trichy Tamilnadu _ JMC-e-resourse.pdf": "58f72e12e244ed9ebdbc5047ccee60743bb35bdf6d283235a87e9479a735088d",
+    "academics/BEST-PRACTICES-KMH.pdf": "243d41529c712108793765afd6f7d386598a539f32a5fef52a8f974f81349a7f",
+    "academics/Librarian-Profile-2026.pdf": "ccde6b551f9ad054b6fa12eec582c3b1b8939036059dd67942ff868c4a705cb5",
+    "academics/Best Autonomous Arts and Science College in Trichy Tamilnadu _ JMC-booka nad magazine.pdf": "9b431295ea297ed6a7becbcabf5a4c10be8e6eb9035ecf4abe3f5d4b6d6189f5",
+    "academics/Circular-Seed-Money-Research-Project-Scheme-(2026-2027).pdf": "9d90aa52264bd49af4fe9f4464fca6782fc81ea27071bf7f827567d52cd2f868",
+    "academics/timetables/GT-EVEN-SF-WOMEN-2026-2027.pdf": "5c264718dd2251fdf1747d03cce53d719ae3054751c4052a6780c444467632d1",
+    "academics/JMC E-LIBRARY.pdf": "3a07bb336d27dbc2968faedbd24fccb72449d7d977f97a5c1ee6e8ac645ebf09"
   },
   "errors": []
 }

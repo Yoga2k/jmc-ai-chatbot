@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import time
 from collections import Counter
@@ -27,27 +28,66 @@ STOPWORDS = {
 }
 
 
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Write bytes atomically with short retry (prevents Windows/OneDrive transient file-lock errors)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    last_exc: Exception | None = None
+    for attempt in range(4):
+        try:
+            tmp.write_bytes(data)
+            os.replace(str(tmp), str(path))
+            return
+        except OSError as exc:
+            last_exc = exc
+            time.sleep(0.12 * (attempt + 1))
+    # Fallback direct write if atomic replace is blocked by cloud-sync driver
+    try:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+        path.write_bytes(data)
+        return
+    except OSError:
+        if last_exc:
+            raise last_exc
+        raise
+
+
+def _write_faiss_safe(index: Any, path: Path) -> None:
+    """Serialize FAISS index in memory and persist atomically (avoids C++ fopen Windows lock issues)."""
+    if faiss is None or index is None:
+        return
+    try:
+        raw = faiss.serialize_index(index).tobytes()
+        _atomic_write_bytes(path, raw)
+    except Exception:  # noqa: BLE001
+        faiss.write_index(index, str(path))
+
+
 def _tokenize(text: str) -> list[str]:
     tokens = [t.lower() for t in TOKEN_PATTERN.findall(text)]
     return [t for t in tokens if len(t) > 1 and t not in STOPWORDS]
 
 
 def _local_dense_vectors(texts: list[str], dim: int = 384) -> np.ndarray:
-    """Fast, deterministic, 100%-offline L2-normalized word+char-ngram hashing vectors for FAISS fallback."""
+    """Fast, deterministic, 100%-offline L2-normalized sublinear log-TF word+char-ngram vectors for FAISS."""
     mat = np.zeros((len(texts), dim), dtype=np.float32)
     for row_idx, txt in enumerate(texts):
-        toks = _tokenize(txt)
-        for tok in toks:
+        counts = Counter(_tokenize(txt))
+        for tok, tf in counts.items():
+            # Sublinear log-TF prevents repetitive table cells (e.g. 120x "Core") from drowning out headings!
+            weight = 1.0 + math.log(tf)
             h = int.from_bytes(hashlib.blake2b(tok.encode("utf-8"), digest_size=4).digest(), "little")
             bucket = h % dim
-            sign = 1.0 if ((h >> 16) & 1) else -1.0
+            sign = weight if ((h >> 16) & 1) else -weight
             mat[row_idx, bucket] += sign
             # Add character 3-gram subwords for Tanglish / spelling robustness
             if len(tok) >= 4:
+                sub_w = 0.35 * weight
                 for i in range(len(tok) - 2):
                     ng = tok[i : i + 3]
                     nh = int.from_bytes(hashlib.blake2b(ng.encode("utf-8"), digest_size=4).digest(), "little")
-                    mat[row_idx, nh % dim] += 0.35 if ((nh >> 16) & 1) else -0.35
+                    mat[row_idx, nh % dim] += sub_w if ((nh >> 16) & 1) else -sub_w
     norms = np.linalg.norm(mat, axis=1, keepdims=True)
     norms = np.where(norms == 0, 1.0, norms)
     return mat / norms
@@ -150,11 +190,13 @@ class HybridVectorStore:
         self.faiss_index: Any = None
         self.manifest: dict[str, Any] = {}
 
-        # Precomputed BM25 inverted index structures (20x faster on Render 0.1 vCPU)
+        # Precomputed BM25 inverted index, header-zone & unique body token sets (Lucene-grade general ranking)
         self._doc_lens: list[int] = []
         self._avg_doc_len: float = 1.0
         self._idf: dict[str, float] = {}
         self._postings: dict[str, list[tuple[int, int]]] = {}
+        self._header_tokens: list[set[str]] = []
+        self._doc_token_sets: list[set[str]] = []
 
         self.load()
 
@@ -170,14 +212,22 @@ class HybridVectorStore:
     def _build_bm25_stats(self) -> None:
         self._doc_lens = []
         self._postings = {}
+        self._header_tokens = []
+        self._doc_token_sets = []
 
         for doc_idx, ch in enumerate(self.chunks):
-            combined = f"{ch.get('source', '')} {ch.get('category', '')} {ch.get('text', '')}"
+            src = str(ch.get("source", ""))
+            cat = str(ch.get("category", ""))
+            txt = str(ch.get("text", ""))
+            combined = f"{src} {cat} {txt}"
             toks = _tokenize(combined)
             counts = Counter(toks)
             self._doc_lens.append(len(toks))
+            self._doc_token_sets.append(set(counts.keys()))
             for term, tf in counts.items():
                 self._postings.setdefault(term, []).append((doc_idx, tf))
+            # Header zone: filename + category + first 360 chars (document title/department heading/smart metadata)
+            self._header_tokens.append(set(_tokenize(f"{src} {cat} {txt[:360]}")))
 
         n_docs = len(self.chunks)
         self._avg_doc_len = (sum(self._doc_lens) / n_docs) if n_docs else 1.0
@@ -328,18 +378,19 @@ class HybridVectorStore:
         else:
             self.embeddings = None
 
-        # Persist index files
-        self.chunks_path.parent.mkdir(parents=True, exist_ok=True)
-        self.chunks_path.write_text(
-            json.dumps(self.chunks, ensure_ascii=False, indent=2),
-            encoding="utf-8",
+        # Persist index files atomically
+        _atomic_write_bytes(
+            self.chunks_path,
+            json.dumps(self.chunks, ensure_ascii=False, indent=2).encode("utf-8"),
         )
 
         self.faiss_index = self._build_faiss_index(self.embeddings)
         if self.embeddings is not None:
-            np.savez_compressed(self.index_path, embeddings=self.embeddings)
+            tmp_npz = self.index_path.with_name(f"{self.index_path.stem}.{os.getpid()}.tmp.npz")
+            np.savez_compressed(tmp_npz, embeddings=self.embeddings)
+            os.replace(str(tmp_npz), str(self.index_path))
             if faiss is not None and self.faiss_index is not None:
-                faiss.write_index(self.faiss_index, str(self.faiss_path))
+                _write_faiss_safe(self.faiss_index, self.faiss_path)
         else:
             if self.index_path.exists():
                 self.index_path.unlink()
@@ -377,6 +428,7 @@ class HybridVectorStore:
         self,
         new_chunks: list[DocumentChunk],
         api_key: str = "",
+        file_hash_map: dict[str, str] | None = None,
     ) -> int:
         """Append new chunks directly to live chunks.json, vector_index.npz, faiss.index & BM25 in <0.1s."""
         if not new_chunks:
@@ -386,6 +438,11 @@ class HybridVectorStore:
         existing_texts = {ch.get("text", "") for ch in self.chunks}
         deduped = [d for d in new_dicts if d["text"] not in existing_texts]
         if not deduped:
+            if file_hash_map:
+                hashes = self.manifest.setdefault("file_hashes", {})
+                hashes.update(file_hash_map)
+                self.manifest["files_indexed"] = len(hashes)
+                self.manifest_path.write_text(json.dumps(self.manifest, ensure_ascii=False, indent=2), encoding="utf-8")
             return 0
 
         idx_model = self.manifest.get("embed_model", "local-faiss-hash")
@@ -421,21 +478,33 @@ class HybridVectorStore:
             else:
                 self.faiss_index = self._build_faiss_index(self.embeddings)
 
-        # Persist incrementally
-        self.chunks_path.parent.mkdir(parents=True, exist_ok=True)
-        self.chunks_path.write_text(json.dumps(self.chunks, ensure_ascii=False, indent=2), encoding="utf-8")
-        np.savez_compressed(self.index_path, embeddings=self.embeddings)
+        # Persist incrementally using atomic writes (OneDrive/Windows & Linux safe)
+        _atomic_write_bytes(
+            self.chunks_path,
+            json.dumps(self.chunks, ensure_ascii=False, indent=2).encode("utf-8"),
+        )
+        tmp_npz = self.index_path.with_name(f"{self.index_path.stem}.{os.getpid()}.tmp.npz")
+        np.savez_compressed(tmp_npz, embeddings=self.embeddings)
+        os.replace(str(tmp_npz), str(self.index_path))
         if faiss is not None and self.faiss_index is not None:
-            faiss.write_index(self.faiss_index, str(self.faiss_path))
+            _write_faiss_safe(self.faiss_index, self.faiss_path)
 
         self.manifest["chunks_count"] = len(self.chunks)
         self.manifest["built_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         sources_added = {d["source"] for d in deduped}
         hashes = self.manifest.setdefault("file_hashes", {})
         for src in sources_added:
-            hashes.setdefault(src, "auto_learned")
+            if file_hash_map and src in file_hash_map:
+                hashes[src] = file_hash_map[src]
+            else:
+                hashes.setdefault(src, "incremental")
+        if file_hash_map:
+            hashes.update(file_hash_map)
         self.manifest["files_indexed"] = len(hashes)
-        self.manifest_path.write_text(json.dumps(self.manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        _atomic_write_bytes(
+            self.manifest_path,
+            json.dumps(self.manifest, ensure_ascii=False, indent=2).encode("utf-8"),
+        )
 
         self._build_bm25_stats()
         return len(deduped)
@@ -451,7 +520,7 @@ class HybridVectorStore:
             return scores
 
         k1 = 1.5
-        b = 0.75
+        b = 0.45
         avg_dl = max(self._avg_doc_len, 1.0)
         doc_lens = self._doc_lens
 
@@ -533,21 +602,41 @@ class HybridVectorStore:
                 sem_scores_map = {}
                 sem_rank_map = {}
 
-        # 3. Reciprocal Rank Fusion (RRF) + Filename/Document-Type Intelligence
+        # 3. Clean General Reciprocal Rank Fusion (RRF) + Heading-Zone & Bigram Phrase Ranking
+        # Works uniformly across ALL document types (existing OR newly uploaded custom topics!)
         rrf_k = 60.0
-        q_tokens = set(_tokenize(query))
+        q_tok_list = _tokenize(query)
+        q_tokens = set(q_tok_list)
         low_q = query.lower()
+
+        generic_noise = {
+            "pdf", "md", "csv", "txt", "jmc", "jamal", "mohamed", "college",
+            "autonomous", "tiruchirappalli", "trichy", "tamilnadu", "best",
+            "2026", "2027", "26", "27", "details", "info", "information",
+        }
+        q_meaningful = {t for t in q_tokens if t not in generic_noise} or q_tokens
+
+        # Extract meaningful consecutive 2-word phrases (e.g., "time table", "computer science", "loan period")
+        q_bigrams = [
+            f"{q_tok_list[i]} {q_tok_list[i + 1]}"
+            for i in range(len(q_tok_list) - 1)
+            if not (q_tok_list[i] in generic_noise and q_tok_list[i + 1] in generic_noise)
+        ]
+
         wants_staff = any(
             k in low_q
-            for k in ("staff", "faculty", "professor", "prof", "dr.", "hod", "teacher", "biodata", "profile", "lecturer", "sir", "madam", "mam")
+            for k in ("staff", "faculty", "professor", "prof", "dr.", "hod", "teacher", "biodata", "profile", "lecturer", "sir", "madam", "mam", "librarian")
         )
-        wants_syllabus = any(
-            k in low_q
-            for k in ("syllabus", "syllabi", "subject", "subjects", "semester", "unit", "units", "credit", "credits", "curriculum", "paper", "core", "elective", "course code")
-        )
+
+        # Restrict expensive phrase check to candidate pool (top BM25 + top FAISS hits) for <10ms speed
+        candidate_set = set(bm25_ranked[:80]) | set(sem_rank_map.keys())
+        if not candidate_set:
+            candidate_set = set(valid_indices)
 
         fused: list[tuple[int, float, float, float]] = []
         for idx in valid_indices:
+            if idx not in candidate_set:
+                continue
             score = 0.0
             s_val = sem_scores_map.get(idx, 0.0)
             b_val = float(bm25[idx])
@@ -557,35 +646,43 @@ class HybridVectorStore:
             if idx in bm25_rank_map:
                 score += 1.0 / (rrf_k + bm25_rank_map[idx])
 
-            src = str(self.chunks[idx].get("source", ""))
+            if score <= 0:
+                continue
+
+            ch = self.chunks[idx]
+            src = str(ch.get("source", ""))
             low_src = src.lower()
             fname = low_src.rsplit("/", 1)[-1]
             fname_tokens = set(_tokenize(fname))
 
-            # Targeted filename match boost: strong for syllabus PDFs, gentle for generic docs
-            generic_skip = {
-                "pdf", "md", "csv", "txt", "jmc", "2026", "2027", "26", "27",
-                "april", "march", "may", "june", "july", "august", "october", "november", "december",
-                "certificate", "course", "courses", "volume", "issue", "exam", "exams", "semester",
-            }
-            fname_hits = {t for t in (q_tokens & fname_tokens) if t not in generic_skip}
-            if fname_hits:
-                if wants_syllabus and any(yr in fname for yr in ("26-27", "25-26", "syllab")):
-                    score += 0.035 * len(fname_hits) + 0.02
-                    pg = self.chunks[idx].get("page")
-                    if isinstance(pg, int) and pg <= 8:
-                        score += 0.01
-                else:
-                    score += 0.008 * len(fname_hits)
+            # Signal A (Universal BM25F): IDF-Weighted Document Heading / Filename / Smart-Metadata Coverage
+            # Signal B (Universal Lucene Coordination): Quadratic IDF Term Coverage across the full chunk
+            hdr_toks = self._header_tokens[idx] if idx < len(self._header_tokens) else fname_tokens
+            doc_toks = self._doc_token_sets[idx] if idx < len(self._doc_token_sets) else hdr_toks
+            if q_meaningful:
+                total_q_idf = sum(self._idf.get(t, 2.0) for t in q_meaningful) or 1.0
+                hdr_overlap = q_meaningful & hdr_toks
+                if hdr_overlap:
+                    matched_hdr_idf = sum(self._idf.get(t, 2.0) for t in hdr_overlap)
+                    score += 0.026 * (matched_hdr_idf / total_q_idf)
+                body_overlap = q_meaningful & doc_toks
+                if body_overlap:
+                    coverage = sum(self._idf.get(t, 2.0) for t in body_overlap) / total_q_idf
+                    score += 0.032 * (coverage * coverage)
 
-            # Slight priority boost for previously auto-learned JMC notes when their topic matches
-            if low_src.startswith("auto_learned/") and (q_tokens & fname_tokens):
-                score += 0.02
+            # Signal C (Universal): Exact 2-Word Phrase (Bigram) Match in Chunk Header/Body
+            if q_bigrams:
+                body_low = f"{low_src} {str(ch.get('text', '')).lower()}"
+                bg_hits = sum(1 for bg in q_bigrams if bg in body_low)
+                if bg_hits:
+                    score += 0.016 * (bg_hits / len(q_bigrams))
 
-            # Suppress 100+ staff biodata/profile PDFs unless user is actually asking about faculty/staff
+            # Signal C (Single Noise Filter): Suppress 100+ individual faculty CV PDFs unless asking
+            # about staff OR explicitly naming that faculty member in the query
             is_staff_doc = any(tok in low_src for tok in ("profile", "biodata", "steff-data", "staff-data"))
-            if is_staff_doc and not wants_staff:
-                score *= 0.15
+            named_person_hit = bool(q_meaningful & {t for t in fname_tokens if len(t) >= 4 and t not in {"profile", "biodata", "staff", "data", "librarian"}})
+            if is_staff_doc and not wants_staff and not named_person_hit:
+                score *= 0.22
 
             if score > 0:
                 fused.append((idx, score, s_val, b_val))

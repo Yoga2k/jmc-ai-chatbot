@@ -99,8 +99,8 @@ def _gemini_vision_ocr(
     return ""
 
 
-def _format_pdfplumber_tables(tables: list[Any]) -> str:
-    """Format pdfplumber extracted tables cleanly into Markdown."""
+def _format_pdfplumber_tables(tables: list[Any], carry_col0: bool = False) -> str:
+    """Format pdfplumber extracted tables cleanly into Markdown (optionally carrying merged col-0 headers)."""
     md_tables: list[str] = []
     for table in tables or []:
         cleaned_rows = [
@@ -112,6 +112,13 @@ def _format_pdfplumber_tables(tables: list[Any]) -> str:
             continue
         ncols = max(len(r) for r in cleaned_rows)
         norm_rows = [r + [""] * (ncols - len(r)) for r in cleaned_rows]
+        if carry_col0:
+            last_col0 = ""
+            for r in norm_rows[1:]:
+                if r[0]:
+                    last_col0 = r[0]
+                elif last_col0:
+                    r[0] = last_col0
         lines = [
             "| " + " | ".join(norm_rows[0]) + " |",
             "| " + " | ".join(["---"] * ncols) + " |",
@@ -126,6 +133,7 @@ def _extract_pdf_pages(
     file_path: Path,
     api_key: str = "",
     enable_vision_ocr: bool = True,
+    force_tables: bool = False,
 ) -> list[tuple[int, str, str]]:
     """Return list of (page_number, text, method). Uses fast PyMuPDF + pdfplumber tables + Gemini Vision OCR fallback."""
     import pymupdf
@@ -140,12 +148,23 @@ def _extract_pdf_pages(
         # Fast C++ PyMuPDF text extraction for all pages (15x faster than pure-Python pypdf on large college archives)
         raw_texts = [(page.get_text("text") or "").strip() for page in fitz_doc]
 
-        # Run pdfplumber table extraction only on compact fee/prospectus/schedule PDFs (keeps 180-file rebuilds fast)
+        # Run pdfplumber table extraction on compact fee/prospectus/timetable/schedule PDFs (or any compact uploaded PDF)
+        low_path = file_path.as_posix().lower()
         low_name = file_path.name.lower()
+        first_head = (raw_texts[0][:400].lower() if raw_texts else "")
+        is_timetable_pdf = (
+            any(k in low_path for k in ("timetable", "time_table", "time-table"))
+            or low_name.startswith("gt-")
+            or ("time table" in first_head and "day" in first_head and "hour" in first_head)
+        )
         use_pdfplumber = (
-            total_pages <= 15
+            total_pages <= 25
             and file_size <= 5 * 1024 * 1024
-            and any(k in low_name for k in ("fee", "prospectus", "schedule", "timetable", "program"))
+            and (
+                force_tables
+                or is_timetable_pdf
+                or any(k in low_path for k in ("fee", "prospectus", "schedule", "program"))
+            )
         )
         if use_pdfplumber:
             try:
@@ -169,10 +188,29 @@ def _extract_pdf_pages(
 
             if plumber_doc is not None and len(text) >= config.MIN_PDF_TEXT_CHARS_PER_PAGE and (idx - 1) < len(plumber_doc.pages):
                 try:
-                    table_md = _format_pdfplumber_tables(plumber_doc.pages[idx - 1].extract_tables())
+                    table_md = _format_pdfplumber_tables(
+                        plumber_doc.pages[idx - 1].extract_tables(),
+                        carry_col0=is_timetable_pdf,
+                    )
                     if table_md:
-                        text = f"{text}\n\n### Extracted Table(s)\n{table_md}"
-                        method = "pymupdf+pdfplumber"
+                        if is_timetable_pdf:
+                            # Keep clean department/college heading lines above the structured Markdown timetable
+                            header_lines: list[str] = []
+                            for ln in text.splitlines():
+                                s = ln.strip()
+                                if not s:
+                                    continue
+                                if re.match(r"^day(\s+order)?\b", s, flags=re.IGNORECASE):
+                                    break
+                                header_lines.append(s)
+                                if len(header_lines) >= 8:
+                                    break
+                            prefix = "\n".join(header_lines).strip()
+                            text = f"{prefix}\n\n{table_md}".strip() if prefix else table_md
+                            method = "timetable_table"
+                        else:
+                            text = f"{text}\n\n### Extracted Table(s)\n{table_md}"
+                            method = "pymupdf+pdfplumber"
                 except Exception:  # noqa: BLE001
                     pass
 
@@ -286,14 +324,19 @@ def smart_chunk_text(
 
     for block in blocks:
         if len(block) > chunk_size:
-            if current:
+            # Preserve a short preceding header/title block (<=320 chars) onto every split piece instead of emitting an orphan stub
+            prefix = ""
+            if current and len(current) <= 320:
+                prefix = current.strip() + "\n\n"
+                current = ""
+            elif current:
                 chunks.append(current.strip())
                 current = ""
-            # Fallback sliding window on long single blocks
             start = 0
-            step = max(chunk_size - chunk_overlap, 100)
+            eff_size = max(chunk_size - len(prefix), 400)
+            step = max(eff_size - chunk_overlap, 150)
             while start < len(block):
-                piece = block[start : start + chunk_size].strip()
+                piece = (prefix + block[start : start + eff_size]).strip()
                 if piece:
                     chunks.append(piece)
                 start += step
@@ -320,6 +363,7 @@ def load_file_chunks(
     base_dir: Path | None = None,
     api_key: str = "",
     enable_vision_ocr: bool = True,
+    force_tables: bool = False,
 ) -> list[DocumentChunk]:
     """Extract and chunk a single supported file into DocumentChunk objects."""
     base = base_dir or config.DATA_DIR
@@ -335,7 +379,12 @@ def load_file_chunks(
     category = rel_source.split("/")[0] if "/" in rel_source else "general"
 
     if suffix == ".pdf":
-        sections = _extract_pdf_pages(file_path, api_key=api_key, enable_vision_ocr=enable_vision_ocr)
+        sections = _extract_pdf_pages(
+            file_path,
+            api_key=api_key,
+            enable_vision_ocr=enable_vision_ocr,
+            force_tables=force_tables,
+        )
     elif suffix in {".png", ".jpg", ".jpeg", ".webp"}:
         sections = _extract_image(file_path, api_key=api_key)
     elif suffix == ".docx":
@@ -349,7 +398,8 @@ def load_file_chunks(
     chunks: list[DocumentChunk] = []
     chunk_counter = 0
     for page_num, text, method in sections:
-        for piece in smart_chunk_text(text):
+        c_size = 2800 if method == "timetable_table" else config.CHUNK_SIZE
+        for piece in smart_chunk_text(text, chunk_size=c_size):
             chunk_counter += 1
             cid = hashlib.md5(f"{rel_source}:{page_num}:{chunk_counter}:{piece[:80]}".encode("utf-8")).hexdigest()[:16]
             chunks.append(

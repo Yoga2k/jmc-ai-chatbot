@@ -298,8 +298,12 @@ class JMCAgenticRAG:
                 ]
                 context_blocks.append("[Source: Official JMC 2025-26 & 2026-27 Fee Table]\n" + "\n".join(fee_lines))
 
-        # 3. Exact 2026-27 Syllabus Subjects Prefetch
-        if any(k in low_rq for k in ("syllabus", "syllabi", "subject", "subjects", "curriculum", "paper", "semester")):
+        is_timetable_query = any(
+            k in low_rq for k in ("time table", "timetable", "gt-even", "gt-odd", "class timing", "class schedule")
+        )
+
+        # 3. Exact 2026-27 Syllabus Subjects Prefetch (skip when user specifically asks for a class timetable)
+        if (not is_timetable_query) and any(k in low_rq for k in ("syllabus", "syllabi", "subject", "subjects", "curriculum", "paper", "semester")):
             matched_prog = next((lbl for pat, lbl in PROG_HINTS if pat in low_rq), None)
             sem_m = re.search(r"\b(?:sem(?:ester)?\s*([1-6])|([1-6])(?:st|nd|rd|th)\s*sem)", low_rq)
             matched_sem = (sem_m.group(1) or sem_m.group(2)) if sem_m else None
@@ -314,8 +318,8 @@ class JMCAgenticRAG:
                     ]
                     context_blocks.append(f"[Source: Official 2026-27 Syllabus Subject List ({syl_rows[0]['source_pdf']})]\n" + "\n".join(syl_lines))
 
-        # 4. Exact Programmes List Prefetch
-        if any(k in low_rq for k in ("course", "courses", "programme", "programmes", "degree", "ug ", "pg ", "shift-i", "shift-ii", "aided", "self-financing", "women", "men", "phd", "ph.d")):
+        # 4. Exact Programmes List Prefetch (skip when user specifically asks for a class timetable)
+        if (not is_timetable_query) and any(k in low_rq for k in ("course", "courses", "programme", "programmes", "degree", "ug ", "pg ", "shift-i", "shift-ii", "aided", "self-financing", "women", "men", "phd", "ph.d")):
             lvl = "PG" if re.search(r"\bpg\b|post\s*grad|m\.sc|m\.com|m\.a\.|mca|mba|msw", low_rq) else ("UG" if re.search(r"\bug\b|under\s*grad|b\.sc|b\.com|b\.a\.|bca|bba", low_rq) else None)
             gen = "Women" if any(w in low_rq for w in ("women", "girl", "female", "shift-ii", "shift 2")) else ("Men" if any(w in low_rq for w in ("men", "boy", "male", "shift-i", "shift 1")) else None)
             strm = "Aided" if "aided" in low_rq else ("Self-Financing" if "self-financing" in low_rq or "self finance" in low_rq else None)
@@ -345,10 +349,8 @@ class JMCAgenticRAG:
                 context_blocks.append("[Source: Official JMC Contacts & Intercom Directory]\n" + "\n".join(c_lines))
 
         # 7. FAISS (IndexFlatIP) + Inverted-Index BM25 Hybrid Search (< 30ms!)
-        # Keep prompt lean: when exact SQLite rows already matched (fees/syllabus/calendar), add top-2 compact chunks
-        has_exact_sqlite = any(t["tool"].startswith("sqlite_") for t in tool_trace)
-        doc_limit = 2 if (has_exact_sqlite and not enable_rerank) else config.FINAL_TOP_K
-        chunk_char_cap = 650 if has_exact_sqlite else 900
+        # Always pass top document chunks (never starve uploaded docs); expand char cap automatically for Markdown tables
+        doc_limit = 3 if is_timetable_query else config.FINAL_TOP_K
 
         candidates = self.store.search(
             query=rewritten_query,
@@ -365,9 +367,12 @@ class JMCAgenticRAG:
         for r in top_docs:
             page = r.get("page")
             src = r.get("source", "unknown")
-            _add_source(src, page, r.get("text", ""), "document")
+            chunk_txt = r.get("text", "")
+            _add_source(src, page, chunk_txt, "document")
             loc = f"{src} (Page {page})" if page else src
-            context_blocks.append(f"[Source: {loc}]\n{r['text'][:chunk_char_cap]}")
+            # General table-aware cap: preserve full Markdown tables (timetables, fees, schedules) intact!
+            cap = 2800 if ("| --- |" in chunk_txt) else 1350
+            context_blocks.append(f"[Source: {loc}]\n{chunk_txt[:cap]}")
 
         full_context = "\n\n---\n\n".join(context_blocks) if context_blocks else "(No matching local context.)"
 
@@ -420,31 +425,42 @@ STRICT GROUNDING RULES:
     ) -> tuple[bool, str, str]:
         """Search live web for missing JMC info, verify, save to data/auto_learned/ + live FAISS."""
         try:
-            web_context, web_hits = web_learner.gather_web_evidence(rewritten_query, max_results=5, max_fetch=2)
+            web_context, web_hits = web_learner.gather_web_evidence(rewritten_query, max_results=3, max_fetch=1)
             if not (web_context and web_hits):
                 return False, "", ""
 
             learn_prompt = (
-                f"You are the AI Student Assistant for {config.COLLEGE_NAME}.\n"
-                "The student asked a question NOT in our local database, so we searched the live web.\n"
+                f"You are the AI Assistant for Students & Staff of {config.COLLEGE_NAME}.\n"
+                "The user asked a question NOT in our local database, so we searched the live web.\n"
                 "Examine the web results carefully and return ONLY valid JSON with these 3 keys:\n"
                 '  - "found": true if the web results contain concrete factual information about Jamal Mohamed College that directly answers the question; false otherwise.\n'
                 f'  - "student_answer": A clear, helpful answer written in **{detected_lang}** strictly grounded in the web results (if citing third-party portals like collegedunia/shiksha, add a brief 1-line note to verify latest official details with JMC office / jmc.edu).\n'
                 '  - "knowledge_note": A concise factual English Markdown summary to save permanently into our JMC knowledge base.\n\n'
-                f"Student Question ({detected_lang}): {user_query}\n"
+                f"User Question ({detected_lang}): {user_query}\n"
                 f"Normalized Query: {rewritten_query}\n\n"
                 f"Live Web Evidence:\n{web_context}\n\n"
                 "Respond with raw JSON only."
             )
             learn_client = _make_client(key)
-            learn_resp = learn_client.models.generate_content(
-                model=model_used,
-                contents=learn_prompt,
-                config=types.GenerateContentConfig(
-                    temperature=0.1,
-                    response_mime_type="application/json",
-                ),
-            )
+            try:
+                learn_resp = learn_client.models.generate_content(
+                    model=model_used,
+                    contents=learn_prompt,
+                    config=types.GenerateContentConfig(
+                        temperature=0.1,
+                        response_mime_type="application/json",
+                        thinking_config=types.ThinkingConfig(thinking_level="MINIMAL"),
+                    ),
+                )
+            except Exception:  # noqa: BLE001
+                learn_resp = learn_client.models.generate_content(
+                    model=model_used,
+                    contents=learn_prompt,
+                    config=types.GenerateContentConfig(
+                        temperature=0.1,
+                        response_mime_type="application/json",
+                    ),
+                )
             parsed = json.loads((learn_resp.text or "").strip())
             if parsed.get("found") and parsed.get("student_answer") and parsed.get("knowledge_note"):
                 urls = [h["href"] for h in web_hits[:3] if h.get("href")]
